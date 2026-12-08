@@ -37,7 +37,10 @@ Layout** can pin either layout.
 | CardputerZero LCD, 8×16 font | 40×10 | Settings → LCD font → 8x16 |
 | CardputerZero + 1080p HDMI | 120×33 (16×32 font, auto) | plug it in; Settings → Monitor font for another size |
 | CardputerZero + 720p HDMI | 106×30 (12×24 font, auto) | plug it in |
-| uConsole (1280×720 panel) | the terminal's size | nothing; terminal or console both work |
+| uConsole console, 8×16 font (1280×720) | 160×45 | nothing |
+| uConsole console, 12×24 font | 106×30 | nothing |
+| uConsole console, 16×32 font | 80×22 | nothing (large layout from 80×20) |
+| uConsole desktop terminal | the window size | below 80 columns (half a screen) it is the compact layout |
 | SSH / desktop terminal | the window size | nothing |
 
 **How the CardputerZero picks a screen** (the same rules as QSO-Zero):
@@ -52,6 +55,21 @@ On a monitor the font is the largest Terminus size that still gives at
 least 100×30 cells, or 80×24 when nothing does. A font is doubled on very
 large screens, and the cells are centred. A framebuffer taller than it is
 wide (a portrait panel) is drawn rotated 90° clockwise.
+
+**uConsole (CM4 / CM5).** ZeroLink runs as a terminal app there: on the Linux
+console, in a terminal window, or over SSH. Nothing CardputerZero-specific is
+installed or used. `zerolink --fb` also works on its 720×1280 panel: like the
+console's `fbcon=rotate:1`, ZeroLink turns it 90° clockwise and gets 106×30
+cells (12×24 font). A connected HDMI monitor gives 120×33 (1080p).
+The `.deb` is built on Debian 13 and needs glibc 2.38, so it installs on
+trixie images. On an older Bookworm image, build from source with
+`install.sh`. The `.deb` has no desktop-menu entry because the store doesn't
+allow one; start `zerolink` from a terminal.
+
+These sizes were checked without hardware. Run the terminal sizes in tmux
+(`tmux new -x 80 -y 22 'build/zerolink --tty --demo'`) and the panel with
+`FBSHOT_BPP=32 tools/fbshot.py OUT 720x1280 'shot:home'`.
+
 `zerolink doctor` lists the framebuffers, their sizes, and the keyboards it
 found.
 

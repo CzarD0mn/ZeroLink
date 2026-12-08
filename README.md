@@ -199,7 +199,9 @@ Over SSH, or on the Linux console, ZeroLink runs as a normal terminal app.
 
 **uConsole and other desktops.** Install the same way. `make install` adds a
 `ZeroLink` entry to the desktop's application menu (it opens in a terminal),
-and in a terminal window ZeroLink just follows the window size. None of the
+and in a terminal window ZeroLink just follows the window size. The `.deb`
+(Debian 13 / trixie images) has no menu entry; run `zerolink` in a terminal.
+See docs/HARDWARE.md for the uConsole's console and panel sizes. None of the
 CardputerZero handling above is installed or used on other machines.
 
 ## Install
