@@ -244,6 +244,25 @@ Installing also:
 Uninstall with `sudo ./install.sh --uninstall`. That removes ZeroLink only:
 Pat, the modems and your settings stay.
 
+### Debian package (.deb)
+
+ZeroLink is also a `.deb`, for the CardputerZero AppStore, GitHub releases,
+or copying to the device:
+
+```sh
+make deb                               # test build -> dist/zerolink_<version>_<arch>.deb
+make deb-rc                            # release candidate 0.2.0~rcN
+make deb-release                       # release 0.2.0
+sudo apt install ./dist/zerolink_*.deb
+```
+
+A package is built only when every check passes: a `-Werror` build, the unit
+tests, shellcheck, valgrind, a test of the packaged binary, and the
+CardputerZero store's rules. The package installs to `/usr`. It carries the
+launcher entry and icons. On the CardputerZero it adds you to the `video` and
+`input` groups. Publishing to the store goes through `czdev`. See
+[docs/PACKAGING.md](docs/PACKAGING.md).
+
 ## Keys
 
 ZeroLink binds only letters, digits and real keys, never symbols: on the
@@ -344,6 +363,9 @@ src/
   screens_setup.c   setup/install, system check, settings
 scripts/            install helpers (bash, run as root) + pinned versions
 share/applaunch/    CardputerZero launcher entry and icons
+packaging/          gated .deb build, store checks, Debian control files, store screenshots
+app-builder.json    CardputerZero AppStore listing (czdev publish)
+tools/              icon and screenshot generators
 tests/tests.c       unit tests, with real Pat 1.1.0 fixtures in tests/fixtures/
 docs/               hardware and interoperability notes
 ```

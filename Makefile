@@ -1,17 +1,22 @@
 # ZeroLink - build with: make        (needs libncurses-dev libcjson-dev libvterm-dev zlib1g-dev)
 #            test with:  make check
 #            install:    sudo make install [PREFIX=/usr/local]
+#            package:    make deb | make deb-rc [RC=n] | make deb-release   (see docs/PACKAGING.md)
 
 VERSION  := 0.2.0
 PREFIX   ?= /usr/local
 # The CardputerZero launcher; its menu entry is installed only where it exists.
 APPLAUNCH ?= $(wildcard /usr/share/APPLaunch)
+# The freedesktop menu entry (usr/share/applications). The .deb leaves it out:
+# the CardputerZero store only accepts files under the package's own names.
+FREEDESKTOP ?= 1
 DESTDIR  ?=
 CC       ?= cc
 PKG      ?= pkg-config
 CFLAGS   ?= -O2 -g
+EXTRA_CFLAGS ?=
 CFLAGS   += -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -DZL_VERSION='"$(VERSION)"' \
-            $(shell $(PKG) --cflags ncursesw libcjson vterm)
+            $(shell $(PKG) --cflags ncursesw libcjson vterm) $(EXTRA_CFLAGS)
 LDLIBS   += $(shell $(PKG) --libs ncursesw libcjson vterm zlib)
 
 BUILD    := build
@@ -20,7 +25,7 @@ UI       := ui app screens_mail screens_radio screens_setup
 CORE_OBJ := $(CORE:%=$(BUILD)/%.o)
 UI_OBJ   := $(UI:%=$(BUILD)/%.o)
 
-.PHONY: all check test lint clean install uninstall demo
+.PHONY: all check test lint clean install uninstall demo deb deb-rc deb-release
 
 all: $(BUILD)/zerolink
 
@@ -44,7 +49,8 @@ test: $(BUILD)/test_zerolink
 
 lint:
 	@if command -v shellcheck >/dev/null; then \
-	  (cd scripts && shellcheck -x *.sh lib/common.sh) && shellcheck install.sh && echo "shellcheck: ok"; \
+	  (cd scripts && shellcheck -x *.sh lib/common.sh) && shellcheck install.sh packaging/*.sh tools/*.sh \
+	    && shellcheck -s sh packaging/debian/postinst && echo "shellcheck: ok"; \
 	else echo "(shellcheck not installed, skipped)"; fi
 
 check: all test lint
@@ -58,7 +64,9 @@ install: $(BUILD)/zerolink
 	install -m 755 scripts/*.sh $(DESTDIR)$(PREFIX)/share/zerolink/scripts/
 	install -m 644 scripts/versions.env $(DESTDIR)$(PREFIX)/share/zerolink/scripts/
 	install -m 644 scripts/lib/*.sh $(DESTDIR)$(PREFIX)/share/zerolink/scripts/lib/
+ifneq ($(FREEDESKTOP),0)
 	install -D -m 644 share/zerolink.desktop $(DESTDIR)$(PREFIX)/share/applications/zerolink.desktop
+endif
 ifneq ($(APPLAUNCH),)
 	mkdir -p $(DESTDIR)$(APPLAUNCH)/applications $(DESTDIR)$(APPLAUNCH)/share/images
 	sed 's|@BINDIR@|$(PREFIX)/bin|' share/applaunch/zerolink.desktop.in > $(DESTDIR)$(APPLAUNCH)/applications/zerolink.desktop
@@ -75,3 +83,11 @@ endif
 
 clean:
 	rm -rf $(BUILD)
+
+# Debian packages, built only after every check passes (packaging/build-deb.sh).
+deb:
+	packaging/build-deb.sh test
+deb-rc:
+	packaging/build-deb.sh rc $(RC)
+deb-release:
+	packaging/build-deb.sh release

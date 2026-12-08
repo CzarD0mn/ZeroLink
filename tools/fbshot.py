@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Screenshots of ZeroLink's framebuffer mode, without hardware: runs
+`build/zerolink --fb --demo` on a file framebuffer and types on a fake keypad
+(a FIFO of evdev events, with the CardputerZero keymap from tests/fixtures).
+
+usage: tools/fbshot.py OUTDIR WxH 'step step ...'   (needs python3-pil)
+steps: key names (ENTER ESC UP DOWN LEFT RIGHT PGUP PGDN BKSP TAB SPACE, a-z,
+       0-9), SYM<code> = raw keypad code, C-x = ctrl+x, S-x = shift+x,
+       'shot:NAME' = OUTDIR/NAME.png, 'wait:SEC', 'hold' = hold esc (exit),
+       'escdown:NAME' = screenshot while esc is held.
+FBSHOT_SCALE=1 saves at the exact screen size (the store wants 320x170);
+the default 3 makes small screens readable. FB_ARGS replaces --demo.
+Screens show the demo station K1ABC."""
+import os, sys, time, struct, subprocess, signal
+from PIL import Image
+out, size, steps = sys.argv[1], sys.argv[2], sys.argv[3].split()
+w, h = map(int, size.split("x"))
+os.makedirs(out, exist_ok=True)
+fb = os.path.join(out, "fb.raw"); fifo = os.path.join(out, "kbd.fifo")
+for p in (fb, fifo):
+    if os.path.exists(p): os.unlink(p)
+os.mkfifo(fifo)
+env = dict(os.environ, ZEROLINK_FB_FILE=f"{fb}:{w}x{h}:16", ZEROLINK_INPUT=fifo,
+           ZEROLINK_KEYMAP=os.path.abspath("tests/fixtures/tca8418_keypad_m5stack_keymap.map"))
+env.pop("TERM", None)
+extra = os.environ.get("FB_ARGS", "--demo").split()
+log = open(os.path.join(out, "log.txt"), "w")
+proc = subprocess.Popen([os.environ.get("ZEROLINK_BIN", "build/zerolink"), "--fb"] + extra, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                        env=env, start_new_session=True)
+kb = open(fifo, "wb", buffering=0)
+CODES = dict(ESC=1, BKSP=14, TAB=15, ENTER=28, LCTRL=29, LSHIFT=42, SPACE=57, UP=103, PGUP=104, LEFT=105,
+             RIGHT=106, DOWN=108, PGDN=109, F1=59)
+for ch, code in zip("1234567890", range(2, 12)): CODES[ch] = code
+for row, start in (("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)):
+    for i, ch in enumerate(row): CODES[ch] = start + i
+def ev(code, val):
+    kb.write(struct.pack("llHHi", 0, 0, 1, code, val)); kb.write(struct.pack("llHHi", 0, 0, 0, 0, 0))
+def tap(code, mod=None):
+    if mod: ev(mod, 1)
+    ev(code, 1); ev(code, 0)
+    if mod: ev(mod, 0)
+def shot(name):
+    data = open(fb, "rb").read()
+    img = Image.new("RGB", (w, h)); px = img.load()
+    for y in range(h):
+        for x in range(w):
+            v = data[(y * w + x) * 2] | data[(y * w + x) * 2 + 1] << 8
+            px[x, y] = ((v >> 11) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3)
+    scale = int(os.environ.get("FBSHOT_SCALE", "3" if w <= 480 else "1"))
+    img.resize((w * scale, h * scale), Image.NEAREST).save(os.path.join(out, name + ".png"))
+time.sleep(1.5)
+for s in steps:
+    if s.startswith("shot:"): shot(s[5:]); continue
+    if s.startswith("wait:"): time.sleep(float(s[5:])); continue
+    if s.startswith("escdown:"):  # hold esc, screenshot the banner, keep holding to exit
+        ev(1, 1); time.sleep(0.4); shot(s[8:]); time.sleep(1.2)
+        try: ev(1, 0)
+        except BrokenPipeError: pass
+        time.sleep(0.5); continue
+    if s == "hold":
+        ev(1, 1); time.sleep(1.4)
+        try: ev(1, 0)
+        except BrokenPipeError: pass
+        time.sleep(0.5); continue
+    if s.startswith("SYM"): tap(int(s[3:]))
+    elif s.startswith("C-"): tap(CODES[s[2:]], CODES["LCTRL"])
+    elif s.startswith("S-"): tap(CODES[s[2:]], CODES["LSHIFT"])
+    else: tap(CODES[s])
+    time.sleep(0.4)
+time.sleep(0.5)
+alive = proc.poll() is None
+print("still running" if alive else f"exited {proc.returncode}")
+if alive:
+    os.killpg(proc.pid, signal.SIGTERM); time.sleep(1)
+    if proc.poll() is None: os.killpg(proc.pid, signal.SIGKILL)

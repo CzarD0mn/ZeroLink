@@ -1137,6 +1137,17 @@ static void test_hamlib(void)
         }
         free(env);
     }
+    /* The store listing's version is the Makefile's (ZL_VERSION, before any
+     * "~rc1" / "~git..." a package build adds). */
+    char *ab = read_file("../app-builder.json", NULL);
+    CHECK(ab != NULL);
+    if (ab) {
+        char want[64];
+        snprintf(want, sizeof want, "\"version\": \"%.*s\"", (int)strcspn(ZL_VERSION, "~+-"), ZL_VERSION);
+        CONTAINS(ab, want);
+        CONTAINS(ab, "\"package_name\": \"zerolink\"");
+        free(ab);
+    }
     CHECK(component_by_key("hamlib-latest") >= 0);
     CHECK_STR(COMPONENTS[component_by_key("hamlib-latest")].arg, "--latest");
 }

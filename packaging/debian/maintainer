@@ -1,0 +1,4 @@
+# The Maintainer field of the .deb (packaging/build-deb.sh reads the first
+# non-comment line). The CardputerZero store shows it and rejects template
+# placeholders; ZEROLINK_MAINTAINER in the environment overrides it.
+CzarD0mn <CzarD0mn@users.noreply.github.com>

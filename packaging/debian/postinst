@@ -1,0 +1,38 @@
+#!/bin/sh
+# ZeroLink postinst.
+#
+# On the CardputerZero the launcher runs apps as the logged-in user, and
+# ZeroLink draws on the framebuffer (group video) and reads the keypad (group
+# input) itself, so the device's users need both groups. Nothing is changed
+# on other machines. The rest of the setup (audio, serial, GPIO, the CM108
+# udev rule) is ZeroLink's own Setup > Device permissions step.
+set -e
+
+is_cardputer() {
+  [ -f /usr/share/keymaps/tca8418_keypad_m5stack_keymap.map ] ||
+    [ -e /usr/lib/systemd/system/APPLaunch.service ] ||
+    [ -e /lib/systemd/system/APPLaunch.service ] ||
+    [ -e /etc/systemd/system/APPLaunch.service ]
+}
+
+if [ "$1" = configure ]; then
+  if is_cardputer && command -v usermod >/dev/null 2>&1; then
+    getent passwd | while IFS=: read -r name _ uid _ _ _ shell; do
+      if ! [ "$uid" -ge 1000 ] 2>/dev/null || [ "$uid" -ge 60000 ]; then continue; fi
+      case "$shell" in */nologin | */false | "") continue ;; esac
+      for g in video input; do
+        getent group "$g" >/dev/null 2>&1 || continue
+        if ! id -nG "$name" | tr ' ' '\n' | grep -qx "$g"; then
+          usermod -aG "$g" "$name" && echo "ZeroLink: added $name to group $g (reboot to apply)"
+        fi
+      done
+    done
+  fi
+  if [ -x /usr/local/bin/zerolink ]; then
+    echo "ZeroLink: an older copy installed by install.sh is in /usr/local/bin and runs instead"
+    echo "  of this package. In that source checkout run:"
+    echo "  sudo make uninstall PREFIX=/usr/local APPLAUNCH="
+  fi
+fi
+
+exit 0

@@ -1,0 +1,138 @@
+# Debian packages for ZeroLink, built by packaging/build-deb.sh, which builds
+# nothing unless every check passes (-Werror, unit tests, shellcheck,
+# valgrind, the packaged-binary smoke test and the CardputerZero store rules).
+#
+#   push to a branch / pull request  -> test build  0.2.0~git<date>.<sha>   (run artifacts)
+#   tag v0.2.0-rc1                   -> release candidate 0.2.0~rc1  (a GitHub pre-release)
+#   tag v0.2.0                       -> release 0.2.0                (a draft GitHub release)
+#
+# Both packages are built on Debian 13 (trixie), the CardputerZero's OS:
+# amd64 natively (with valgrind), then arm64, the CardputerZero's, under
+# QEMU. The arm64 job only starts once the amd64 job has passed, and
+# valgrind can't run under QEMU, so it relies on the amd64 job for that.
+# Nothing is published to the CardputerZero store from here: that is
+# `czdev publish`, by hand, after testing on the device (docs/PACKAGING.md).
+name: Debian packages
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_DEPS: >-
+    build-essential pkg-config dpkg-dev libncurses-dev libcjson-dev libvterm-dev
+    zlib1g-dev shellcheck python3 git ca-certificates xz-utils
+
+jobs:
+  channel:
+    runs-on: ubuntu-24.04
+    outputs:
+      args: ${{ steps.c.outputs.args }}
+      kind: ${{ steps.c.outputs.kind }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        name: Test build, release candidate or release
+        run: |
+          base=$(sed -n 's/^VERSION *:= *//p' Makefile)
+          ref="${GITHUB_REF#refs/tags/}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [[ "$ref" =~ ^v([0-9.]+)-rc([0-9]+)$ ]]; then
+              ver=${BASH_REMATCH[1]}; args="rc ${BASH_REMATCH[2]}"; kind=rc
+            elif [[ "$ref" =~ ^v([0-9.]+)$ ]]; then
+              ver=${BASH_REMATCH[1]}; args=release; kind=release
+            else
+              echo "::error::tags are v<version> or v<version>-rc<N>, not $ref"; exit 1
+            fi
+            if [[ "$ver" != "$base" ]]; then
+              echo "::error::tag $ref does not match VERSION $base in the Makefile"; exit 1
+            fi
+          else
+            args=test; kind=test
+          fi
+          echo "args=$args" >>"$GITHUB_OUTPUT"
+          echo "kind=$kind" >>"$GITHUB_OUTPUT"
+          echo "Building: $args"
+
+  amd64:
+    needs: channel
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    steps:
+      - name: Build dependencies
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends $BUILD_DEPS valgrind
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checks, then the package
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          packaging/build-deb.sh ${{ needs.channel.outputs.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zerolink-amd64
+          path: dist/
+          if-no-files-found: error
+
+  arm64:
+    needs: [channel, amd64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Checks (no valgrind under QEMU), then the package
+        run: |
+          docker run --rm --platform linux/arm64 -e CI=true -e BUILD_DEPS -v "$PWD:/src" -w /src debian:trixie bash -ec '
+            apt-get update -q
+            apt-get install -y -q --no-install-recommends $BUILD_DEPS
+            git config --global --add safe.directory /src
+            packaging/build-deb.sh ${{ needs.channel.outputs.args }} --no-valgrind'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zerolink-arm64
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: needs.channel.outputs.kind != 'test'
+    needs: [channel, amd64, arm64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: GitHub release (pre-release for a candidate, draft for a release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          KIND: ${{ needs.channel.outputs.kind }}
+        run: |
+          {
+            echo "ZeroLink $TAG"
+            echo
+            echo "Install on the CardputerZero (arm64) or another Debian 13 machine:"
+            echo
+            echo '    sudo apt install ./zerolink_<version>_<arch>.deb'
+            echo
+            echo "Every package passed the build checks; see its .build-info.txt."
+            echo "Not tested on the device until the owner says so."
+          } >notes.md
+          flag=--prerelease
+          [[ "$KIND" == release ]] && flag=--draft
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "ZeroLink $TAG" $flag \
+            --notes-file notes.md dist/*

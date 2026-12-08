@@ -1,0 +1,18 @@
+Package: zerolink
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: @MAINTAINER@
+Installed-Size: @SIZE@
+Depends: @DEPENDS@
+Recommends: alsa-utils, sudo, ca-certificates, curl
+Suggests: libhamlib-utils, direwolf, console-setup-linux
+Section: hamradio
+Priority: optional
+Homepage: https://github.com/CzarD0mn/ZeroLink
+Description: Winlink email over amateur radio, for the CardputerZero
+ ZeroLink is a small terminal UI for Pat (the Winlink client for Linux) and
+ the ARDOP, Mercury and AX.25 soft modems, sized for the M5Stack
+ CardputerZero's 320x170 screen. It scales up on an HDMI monitor and also
+ runs on the uConsole and other Debian machines.
+ .
+ Pat, the modems and Hamlib are installed from ZeroLink's Setup screen.

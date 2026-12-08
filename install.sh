@@ -37,6 +37,14 @@ for a in "$@"; do
   esac
 done
 
+# A ZeroLink installed from the .deb (or the CardputerZero store) owns the
+# launcher entry; a source install on top would fight with it.
+if [[ $mode == install ]] && dpkg-query -W -f='${Status}' zerolink 2>/dev/null | grep -q "install ok installed"; then
+  echo "ZeroLink $(dpkg-query -W -f='${Version}' zerolink) is installed as a Debian package." >&2
+  echo "Install a newer .deb instead (make deb), or remove the package first: sudo apt remove zerolink" >&2
+  exit 1
+fi
+
 if [[ $mode == uninstall ]]; then
   make -C "$here" PREFIX="$prefix" uninstall
   echo "ZeroLink removed. Pat, the modems and your settings (~/.config/zerolink) were left in place."
