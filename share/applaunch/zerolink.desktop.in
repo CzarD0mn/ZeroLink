@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ZeroLink
+Comment=Winlink email over radio (Pat, ARDOP, Mercury, AX.25)
+Exec=@BINDIR@/zerolink
+Icon=share/images/zerolink.png
+Terminal=false
+Categories=HamRadio;Network;
+StartupNotify=false
+Sysplause=true

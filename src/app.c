@@ -93,7 +93,7 @@ void zl_sidebar(WINDOW *w, int h, int wd)
     if (h - y > 4) {
         put(w, h - 3, 1, "Keys", A(C_ACCENT, A_BOLD), wd - 2);
         put(w, h - 2, 1, " 1-9 open  j/k move", A(C_DIM, 0), wd - 2);
-        put(w, h - 1, 1, " Enter pick  ` back", A(C_DIM, 0), wd - 2);
+        put(w, h - 1, 1, " Enter pick  esc back", A(C_DIM, 0), wd - 2);
     }
 }
 
@@ -131,7 +131,7 @@ static void tv_destroy(screen_t *s)
 screen_t *textview_new(const char *title, char *text)
 {
     textview_t *t = xcalloc(1, sizeof *t);
-    screen_init(&t->s, title, "j/k:scroll space:page `:back");
+    screen_init(&t->s, title, "j/k:scroll space:page esc:back");
     pager_init(&t->p, 0);
     t->text = text;
     t->svc = -1;
@@ -255,12 +255,13 @@ static int home_key(screen_t *s, int k)
     home_t *hm = (home_t *)s;
     int h, w;
     ui_main_size(&h, &w);
-    /* q quits; the back keys get pressed repeatedly, so they ask first. */
-    if (k == 'q' || ((k == '`' || k == K_ESC) && ui_confirm("Quit ZeroLink?", NULL))) {
+    /* q quits; Esc gets pressed repeatedly to go back, so it asks first.
+     * (In framebuffer mode, holding Esc quits straight away.) */
+    if (k == 'q' || (k == K_ESC && ui_confirm("Quit ZeroLink?", NULL))) {
         ui_quit();
         return 1;
     }
-    if (k == '`' || k == K_ESC) return 1;
+    if (k == K_ESC) return 1;
     if (list_nav(&hm->p, H_COUNT, k, h)) return 1;
     if (key_enter(k)) home_open(hm, hm->p.sel);
     else if (key_digit(k) >= 0 && key_digit(k) < H_COUNT) home_open(hm, key_digit(k));

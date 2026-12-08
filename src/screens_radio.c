@@ -265,7 +265,7 @@ static void connect_destroy(screen_t *s) { free(s); } /* also used by modems */
 screen_t *connect_new(void)
 {
     connect_t *c = xcalloc(1, sizeof *c);
-    screen_init(&c->s, "Connect", "Enter:edit c:connect `:back");
+    screen_init(&c->s, "Connect", "Enter:edit c:connect esc:back");
     int t = transport_by_name(cfg_str(&ZL.cfg, "ui.last_transport", "ardop"));
     c->transport = t >= 0 ? t : TR_ARDOP;
     load_target(c);
@@ -475,7 +475,7 @@ static void session_destroy(screen_t *s)
 screen_t *session_new(const char *url, int service, int send_only)
 {
     session_t *x = xcalloc(1, sizeof *x);
-    screen_init(&x->s, "Session", "x:abort i:input `:back");
+    screen_init(&x->s, "Session", "x:abort i:input esc:back");
     scopy(x->url, sizeof x->url, url);
     x->service = service;
     x->send_only = send_only;
@@ -596,7 +596,7 @@ static void modems_show(screen_t *s)
 screen_t *modems_new(void)
 {
     modems_t *m = xcalloc(1, sizeof *m);
-    screen_init(&m->s, "Modems", "Enter:actions `:back");
+    screen_init(&m->s, "Modems", "Enter:actions esc:back");
     m->s.draw = modems_draw;
     m->s.key = modems_key;
     m->s.show = modems_show;

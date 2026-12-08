@@ -45,8 +45,9 @@ helper scripts that install Pat and each modem on the device (see
 
 ## Built for a small computer
 
-ZeroLink is plain C (C11) with two libraries the system already has:
-ncursesw and cJSON. The main loop sleeps in `poll()` and redraws only when
+ZeroLink is plain C (C11) with libraries the system already has: ncursesw
+and cJSON, plus libvterm and zlib for drawing straight to the screen when
+the CardputerZero launcher starts it. The main loop sleeps in `poll()` and redraws only when
 a key, a modem log line or a timer arrives, so it uses no CPU while idle.
 
 Measured in a 53×14 terminal, against the earlier Python version:
@@ -63,34 +64,44 @@ difference should be similar.)
 
 ## Screen sizes and external displays
 
-ZeroLink picks a layout from the terminal size and switches live when the
+ZeroLink picks a layout from the screen size and switches live when the
 size changes:
 
-| Terminal | Layout |
-|----------|--------|
-| 40×10 (LCD, 8×16 font) or 53×14 (LCD, Terminus 6×12) | **Compact**: title row, one list or page, key-hint row |
+| Screen | Layout |
+|--------|--------|
+| 40×10 (LCD, 8×16 font) or 53×14 (LCD, 6×12 font) | **Compact**: title row, one list or page, key-hint row |
 | 80×24 and larger (HDMI, uConsole, SSH, desktop) | **Large**: a status sidebar (station, mail counts, modem states, display), and split panes: folder list + message preview, compose form + body, session transcript + modem log |
 
 **Settings → Layout** forces `compact` or `large` instead of `auto`.
 
-**Settings → Font size** (on the Linux console only) changes the console
-font right away with `setfont`: 6×12 / 8×16 for the LCD, 12×24 / 16×32 to
-make the large layout readable on a TV or monitor. ZeroLink restores your
-choice every time it starts. **Setup → Boot console font** makes it the
-system default instead.
+### On the CardputerZero
 
-**External display on the CardputerZero.** ZeroLink shows connected HDMI/DP
-displays in its sidebar and in `zerolink doctor`. To move the console
-itself to HDMI when you plug in a screen, install **Setup → External
-display helper** (`scripts/setup-display.sh`, **experimental**). It adds a
-udev rule that runs `con2fbmap` on display hotplug, to move the text
-consoles to the HDMI framebuffer and back to the LCD when the display is
-unplugged. ZeroLink then sees the bigger terminal and switches to the large
-layout on its own.
+`install.sh` adds ZeroLink to the CardputerZero launcher. The launcher starts
+apps without a terminal, so ZeroLink then draws on the framebuffer itself and
+reads the keyboard directly, the same way QSO-Zero does:
 
-**uConsole and other desktops.** Install the same way. `make install` also
-adds a `ZeroLink` entry to the desktop's application menu (it opens in a
-terminal). In a terminal window ZeroLink just follows the window size.
+- **Screen.** ZeroLink uses the HDMI/DP monitor when one is connected,
+  otherwise the LCD the launcher names. It checks every 2 seconds, so
+  plugging in or unplugging a monitor moves ZeroLink to the other screen
+  and switches the layout. On a monitor it picks the largest Terminus font
+  that still gives at least 100×30 cells (80×24 on small monitors):
+  16×32 on 1080p, 12×24 on 720p, doubled on 4K. The text is centred, and a
+  portrait panel is drawn turned to landscape.
+- **Fonts.** **Settings → LCD font** (6×12 = 53×14, or 8×16 = 40×10) and
+  **Settings → Monitor font** (`auto`, or a fixed size) take effect at once.
+  These two settings appear only on the CardputerZero. The fonts come from
+  Debian's `console-setup-linux` package; if it is missing, ZeroLink falls
+  back to a small built-in font.
+- **Exit.** Hold **esc** for a second, as in the other launcher apps. A
+  short press of esc is still "back".
+
+Over SSH, or on the Linux console, ZeroLink runs as a normal terminal app.
+`zerolink --fb` forces framebuffer mode and `zerolink --tty` terminal mode.
+
+**uConsole and other desktops.** Install the same way. `make install` adds a
+`ZeroLink` entry to the desktop's application menu (it opens in a terminal),
+and in a terminal window ZeroLink just follows the window size. None of the
+CardputerZero handling above is installed or used on other machines.
 
 ## Install
 
@@ -102,8 +113,13 @@ zerolink                          # first run asks for your callsign
 ```
 
 `install.sh` installs `build-essential pkg-config libncurses-dev
-libcjson-dev alsa-utils` if needed, then runs `make` and `make install`.
-Building takes well under a minute.
+libcjson-dev libvterm-dev zlib1g-dev alsa-utils` if needed, then runs `make`
+and `make install`. Building takes well under a minute.
+
+On the CardputerZero (found by its launcher or its keypad keymap) it also
+installs `console-setup-linux` for the fonts, adds the launcher entry and
+icon, adds you to the `video` and `input` groups (reboot afterwards), and
+restarts the launcher so ZeroLink shows up.
 
 Then open **Setup & install → Install everything**, or install only what you
 need. You can also do it from the shell:
@@ -111,7 +127,6 @@ need. You can also do it from the shell:
 ```sh
 zerolink install all              # = permissions pat hamlib ax25 ardop mercury
 zerolink install pat ardop        # just these
-zerolink install font display     # optional extras
 sudo ./install.sh --all           # ZeroLink and the whole radio stack in one go
 ```
 
@@ -130,29 +145,41 @@ Pat, the modems and your settings stay.
 
 ## Keys
 
-Every list also works without arrow keys:
+ZeroLink binds only letters, digits and real keys, never symbols: on the
+CardputerZero `;` `,` `.` `/` and the other symbols are Sym-layer keys.
 
 | Key | Action |
 |-----|--------|
-| `j` / `k`, `.` / `;`, arrows | move down / up |
-| `space` / `b` (`/` / `,`) | page down / up |
+| arrows (CardputerZero: fn + F / X / Z / C), or `k` / `j` | move up / down |
+| PgUp / PgDn (fn + L / M), or `b` / `space` | page up / down |
 | `Enter`, `1`–`9` | open / pick |
-| `` ` ``, `Esc`, `q`, Backspace | back (on the home screen `q` quits; `` ` ``/`Esc` ask first) |
+| `esc`, `q`, Backspace, ← | back (on the home screen `q` quits and `esc` asks first) |
+| hold `esc` 1 s | exit (CardputerZero launcher) |
 | Compose: `p` | post to outbox |
 | Connect: `c` | connect |
 | Message: `r` `f` `a` `d` `s` | reply, forward, archive, delete, save attachments |
 | Session: `x` / `i` | abort (press `x` twice to force) / type a line to Pat |
-| Editor: `Ctrl-X` or `Esc` | finish; `Ctrl-K` cuts a line, `Ctrl-G` help |
+| Editor: `Ctrl-X` or `esc` | finish; `Ctrl-K` cuts a line, `Ctrl-G` help |
+
+**The CardputerZero keyboard.** Its TCA8418 keypad sends each Sym symbol as a
+key code of its own (Sym + 6 is code 43, which a US keymap reads as `\`;
+here it means `^`). In framebuffer mode ZeroLink reads the stock keymap,
+`/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map`, and has the same
+table built in. It applies it only to the built-in keypad, so a USB keyboard
+plugged into the CardputerZero keeps the normal US layout. Over SSH or on
+the console the terminal does this translation itself.
 
 ## Command line
 
 ```
 zerolink                    start the UI
 zerolink --demo             UI in a throwaway sandbox with sample mail
-zerolink doctor             installed versions, sound cards, serial/HID ports, displays, problems
+zerolink doctor             versions, sound cards, ports, displays, keyboards, problems
 zerolink install [...]      run the helper install scripts (uses sudo)
 zerolink modem start|stop|status|cmd [ardop|mercury|ax25|rig]
 zerolink sync               write ZeroLink settings into Pat's config.json
+zerolink --fb[=/dev/fbN]    draw on the framebuffer (the launcher does this)
+zerolink --tty              stay in the terminal
 ```
 
 ## Files
@@ -170,13 +197,23 @@ zerolink sync               write ZeroLink settings into Pat's config.json
 ## Developing
 
 ```sh
-sudo apt install build-essential pkg-config libncurses-dev libcjson-dev shellcheck
+sudo apt install build-essential pkg-config libncurses-dev libcjson-dev \
+     libvterm-dev zlib1g-dev console-setup-linux shellcheck
 make                 # build/zerolink
 make demo            # try the UI with sample mail
 make check           # build + unit tests + shellcheck
 ```
 
 Resize the terminal to 40×10, 53×14 or 80×24+ to see each layout.
+
+Framebuffer mode can be tried without the device. A file stands in for
+the framebuffer and a FIFO of `struct input_event` for the keypad:
+
+```sh
+mkfifo /tmp/kbd
+ZEROLINK_FB_FILE=/tmp/fb.raw:320x170:16 ZEROLINK_INPUT=/tmp/kbd \
+  build/zerolink --fb --demo
+```
 
 Layout:
 
@@ -189,15 +226,20 @@ src/
   pat.c             Pat config sync, compose, connect URLs, rmslist parsing
   modems.c          modem command lines, generated configs, daemon manager
   proc.c            streaming child process (pat connect)
-  sysinfo.c         sound cards, ports, displays, console font
+  sysinfo.c         sound cards, ports, displays, keyboards
   installer.c       maps components to helper scripts
   demo.c            sample-mail sandbox
+  fbterm.c          framebuffer mode: runs the UI in a pty, draws it with libvterm
+  fbdev.c           framebuffer pick (HDMI / launcher LCD), drawing, rotation
+  kbd.c             evdev keyboards, CardputerZero Sym keymap, hold-esc
+  font.c            PSF console fonts (Terminus) + built-in fallback
   ui.c              ncurses toolkit: event loop, layouts, lists, forms, pager, editor, dialogs
   app.c             home screen, sidebar, shared views
   screens_mail.c    folders, message view, compose
   screens_radio.c   connect, session, modems
   screens_setup.c   setup/install, system check, settings
 scripts/            install helpers (bash, run as root) + pinned versions
+share/applaunch/    CardputerZero launcher entry and icons
 tests/tests.c       unit tests, with real Pat 1.1.0 fixtures in tests/fixtures/
 docs/               hardware and interoperability notes
 ```
@@ -213,10 +255,16 @@ Verified in a cloud container (x86-64, not on the CardputerZero yet):
   VARA HF handshake (`MERCURY HF v4.9.0 (Mercury v1.9.27)`).
 - The C UI works at 40×10, 53×14 and 120×30, including a live ARDOP session
   (modem auto-start, `pat connect`, abort) and quitting stops the modems.
-- 167 unit-test checks pass. Valgrind shows no memory errors and no leaks
+- Framebuffer mode, driven with a file framebuffer and the real keypad
+  keymap: the 320×170 LCD (53×14 and 40×10), a 170×320 portrait panel
+  (rotated), and 1920×1080 (16×32 font, 120×33, large layout). Sym keys
+  type the right symbols, a USB keyboard keeps US symbols, and holding esc
+  exits.
+- 223 unit-test checks pass. Valgrind shows no memory errors and no leaks
   in the tests or in a scripted tour of every screen.
 
-Not verified yet: an over-the-air exchange with an RMS gateway, the
-CardputerZero's own keyboard key codes, LCD console and HDMI framebuffer
-layout (for the display helper), and build times on the CM0. See
+Not verified yet: an over-the-air exchange with an RMS gateway; on the
+CardputerZero itself, the launcher entry, the real keypad, the LCD and
+HDMI framebuffers and plugging in a monitor while ZeroLink runs; and build
+times on the CM0. See
 [docs/HARDWARE.md](docs/HARDWARE.md) for the bring-up checklist.

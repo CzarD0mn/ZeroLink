@@ -2,6 +2,7 @@
 #include "ui.h"
 
 #include <errno.h>
+#include <signal.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -16,14 +17,15 @@
 
 int key_back(int k)
 {
-    return k == K_ESC || k == '`' || k == 'q' || k == 127 || k == 8 || k == K_FN(KEY_BACKSPACE) ||
+    return k == K_ESC || k == 'q' || k == 127 || k == 8 || k == K_FN(KEY_BACKSPACE) ||
            k == K_FN(KEY_LEFT);
 }
-int key_up(int k) { return k == K_FN(KEY_UP) || k == 'k' || k == ';'; }
-int key_down(int k) { return k == K_FN(KEY_DOWN) || k == 'j' || k == '.'; }
+/* No symbol keys: on the CardputerZero they are Sym-layer chords. */
+int key_up(int k) { return k == K_FN(KEY_UP) || k == 'k'; }
+int key_down(int k) { return k == K_FN(KEY_DOWN) || k == 'j'; }
 int key_enter(int k) { return k == '\n' || k == '\r' || k == K_FN(KEY_ENTER) || k == K_FN(KEY_RIGHT); }
-int key_pgup(int k) { return k == K_FN(KEY_PPAGE) || k == 'b' || k == ','; }
-int key_pgdn(int k) { return k == K_FN(KEY_NPAGE) || k == ' ' || k == '/'; }
+int key_pgup(int k) { return k == K_FN(KEY_PPAGE) || k == 'b'; }
+int key_pgdn(int k) { return k == K_FN(KEY_NPAGE) || k == ' '; }
 int key_digit(int k) { return k >= '1' && k <= '9' ? k - '1' : -1; }
 
 /* ---- colours ------------------------------------------------------- */
@@ -395,12 +397,35 @@ void screen_init(screen_t *s, const char *title, const char *hint)
 {
     memset(s, 0, sizeof *s);
     scopy(s->title, sizeof s->title, title);
-    s->hint = hint ? hint : "`:back";
+    s->hint = hint ? hint : "esc:back";
     s->watch_fd = -1;
+}
+
+/* SIGTERM/SIGHUP (the framebuffer host on a held Esc, the launcher, a
+ * logout): leave through term_hook at the next key read. */
+static volatile sig_atomic_t g_terminate;
+static void (*term_hook)(void);
+static void on_terminate(int sig)
+{
+    (void)sig;
+    g_terminate = 1;
+}
+void ui_on_terminate(void (*fn)(void)) { term_hook = fn; }
+static void check_terminate(void)
+{
+    if (!g_terminate) return;
+    g_terminate = 0;
+    if (term_hook) term_hook();
+    ui_quit();
 }
 
 void ui_init(const ui_hooks_t *hooks)
 {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_terminate; /* no SA_RESTART: interrupt poll() and reads */
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
     memset(&U, 0, sizeof U);
     if (hooks) U.hooks = *hooks;
     if (!U.hooks.status_ms) U.hooks.status_ms = 2000;
@@ -585,7 +610,8 @@ void ui_run(screen_t *root, void (*on_start)(void))
         int nfds = t->watch_fd >= 0 ? 2 : 1;
         int r = poll(fds, (nfds_t)nfds, timeout);
         if (r < 0) {
-            if (errno == EINTR) read_keys(); /* SIGWINCH: pick up KEY_RESIZE */
+            check_terminate();
+            if (errno == EINTR && U.running) read_keys(); /* SIGWINCH: pick up KEY_RESIZE */
             continue;
         }
         if (fds[0].revents) read_keys();
@@ -638,6 +664,7 @@ static int modal_getkey(WINDOW *w)
     wtimeout(w, -1);
     keypad(w, TRUE);
     do {
+        check_terminate();
         r = wget_wch(w, &ch);
     } while (r == ERR);
     if (r == KEY_CODE_YES) {
@@ -689,7 +716,7 @@ static void text_box(const char *text, const char *footer, const char *title, WI
 int ui_confirm(const char *question, const char *title)
 {
     WINDOW *win;
-    text_box(question, "y = yes   n/` = no", title ? title : "Confirm", &win);
+    text_box(question, "y = yes   n/esc = no", title ? title : "Confirm", &win);
     int answer = -1;
     while (answer < 0) {
         int k = modal_getkey(win);

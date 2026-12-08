@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "sysinfo.h"
 
+#include "kbd.h"
+
 #include <dirent.h>
 #include <glob.h>
 #include <regex.h>
@@ -123,63 +125,45 @@ int external_displays(char *names, size_t n)
     return count;
 }
 
-int on_linux_console(void)
+int framebuffers(strv *out)
 {
-    const char *term = getenv("TERM");
-    char *tty = ttyname(0);
-    if (tty && (starts_with(tty, "/dev/tty") && tty[8] >= '0' && tty[8] <= '9')) return 1;
-    return term && !strcmp(term, "linux") && tty && starts_with(tty, "/dev/console");
+    int before = out->n;
+    for (int i = 0; i < 8; i++) {
+        char p[96], name[64] = "", size[32] = "", bpp[8] = "";
+        snprintf(p, sizeof p, "/sys/class/graphics/fb%d", i);
+        if (!is_dir(p)) continue;
+        char f[128], *v;
+        snprintf(f, sizeof f, "%s/name", p);
+        if ((v = read_file(f, NULL))) scopy(name, sizeof name, str_trim(v)), free(v);
+        snprintf(f, sizeof f, "%s/virtual_size", p);
+        if ((v = read_file(f, NULL))) scopy(size, sizeof size, str_trim(v)), free(v);
+        snprintf(f, sizeof f, "%s/bits_per_pixel", p);
+        if ((v = read_file(f, NULL))) scopy(bpp, sizeof bpp, str_trim(v)), free(v);
+        for (char *c = size; *c; c++)
+            if (*c == ',') *c = 'x';
+        sv_pushf(out, "/dev/fb%d  %s  %s  %s bpp", i, name, size, bpp);
+    }
+    return out->n - before;
 }
 
-const char *const FONT_SIZES[FONT_COUNT] = {"6x12", "8x16", "12x24", "16x32"};
-const char *const FONT_LABELS[FONT_COUNT] = {
-    "Small 6x12 (LCD: 53x14)",
-    "Normal 8x16 (LCD: 40x10)",
-    "Large 12x24 (HDMI/TV)",
-    "Huge 16x32 (TV, far away)",
-};
-
-int set_console_font(const char *size, char *msg, size_t n)
+int keyboards(strv *out)
 {
-    int w, h;
-    if (sscanf(size, "%dx%d", &w, &h) != 2) {
-        snprintf(msg, n, "bad font size %s", size);
-        return -1;
+    int before = out->n;
+    char *text = read_file("/proc/bus/input/devices", NULL);
+    if (!text) return 0;
+    char name[128] = "";
+    char *save = NULL;
+    for (char *l = strtok_r(text, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+        if (starts_with(l, "N: Name=")) {
+            scopy(name, sizeof name, l + 8);
+            size_t len = strlen(name);
+            if (len && name[len - 1] == '"') name[len - 1] = 0;
+            if (name[0] == '"') memmove(name, name + 1, strlen(name));
+        } else if (starts_with(l, "H: Handlers=") && strstr(l, "kbd") && name[0]) {
+            sv_pushf(out, "%s%s", name, kbd_is_builtin_name(name) ? "  (CardputerZero keypad: Sym layer)" : "");
+            name[0] = 0;
+        }
     }
-    char file[256];
-    /* Debian names Terminus fonts by height, adding the width when it is
-     * not the classic 8 (Uni2-Terminus16, Uni2-Terminus12x6, ...). */
-    if (w == 8) snprintf(file, sizeof file, "/usr/share/consolefonts/Uni2-Terminus%d.psf.gz", h);
-    else snprintf(file, sizeof file, "/usr/share/consolefonts/Uni2-Terminus%dx%d.psf.gz", h, w);
-    if (!is_file(file)) {
-        snprintf(msg, n, "Font not found (install console-setup): %s", file);
-        return -1;
-    }
-    if (!on_linux_console()) {
-        snprintf(msg, n, "Not on a Linux console; change the terminal's font instead");
-        return -1;
-    }
-    char *setfont = which("setfont");
-    if (!setfont) {
-        snprintf(msg, n, "setfont not found (install kbd)");
-        return -1;
-    }
-    char *argv[] = {setfont, file, NULL};
-    /* setfont acts on its stdin/stdout terminal: run it on ours. */
-    pid_t pid = fork();
-    int rc = -1;
-    if (pid == 0) {
-        execv(setfont, argv);
-        _exit(127);
-    } else if (pid > 0) {
-        int st;
-        if (waitpid(pid, &st, 0) == pid && WIFEXITED(st)) rc = WEXITSTATUS(st);
-    }
-    free(setfont);
-    if (rc != 0) {
-        snprintf(msg, n, "setfont failed (exit %d)", rc);
-        return -1;
-    }
-    snprintf(msg, n, "Console font set to %s", size);
-    return 0;
+    free(text);
+    return out->n - before;
 }

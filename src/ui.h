@@ -9,8 +9,10 @@
  * timer or resize arrives, and redraws only then.
  *
  * Keys: function keys are K_FN(KEY_x); characters are Unicode code points.
- * Lists accept j/k and ;/. (the Cardputer's Fn-arrow legends) besides the
- * arrows, digits pick rows, and ` / Esc / q / Backspace go back. */
+ * Lists take the arrows (fn+F/X/Z/C on the CardputerZero), PgUp/PgDn
+ * (fn+L/M), j/k and space/b; digits pick rows; Esc / q / Backspace / Left
+ * go back. No shortcut uses a symbol key (; , . / ` ...): on the
+ * CardputerZero those are Sym-layer chords. */
 #ifndef ZL_UI_H
 #define ZL_UI_H
 
@@ -62,6 +64,9 @@ typedef struct {
 } ui_hooks_t;
 
 void ui_init(const ui_hooks_t *hooks);
+/* Called (outside signal context) after SIGTERM/SIGHUP; should clean up and
+ * exit. Without one the UI just quits. */
+void ui_on_terminate(void (*fn)(void));
 void ui_end(void);
 void ui_run(screen_t *root, void (*on_start)(void));
 void ui_push(screen_t *s);

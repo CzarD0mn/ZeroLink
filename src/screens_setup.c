@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "installer.h"
+#include "kbd.h"
+#include "fbterm.h"
 #include "paths.h"
 #include "pat.h"
 #include "sysinfo.h"
@@ -71,7 +73,19 @@ char *doctor_report(const config_t *c)
     char names[64];
     int d = external_displays(names, sizeof names);
     sb_printf(&b, "External displays: %s\n", d ? names : "none detected");
-    sb_printf(&b, "Linux console: %s\n", on_linux_console() ? "yes (font scaling available)" : "no");
+    sb_printf(&b, "UI mode: %s\n", fbterm_active() ? "framebuffer (CardputerZero)" : "terminal");
+    sv_init(&ports);
+    sb_puts(&b, "Framebuffers:\n");
+    framebuffers(&ports);
+    for (int i = 0; i < ports.n; i++) sb_printf(&b, "  %s\n", ports.v[i]);
+    if (!ports.n) sb_puts(&b, "  none\n");
+    sv_clear(&ports);
+    sb_puts(&b, "Keyboards:\n");
+    keyboards(&ports);
+    for (int i = 0; i < ports.n; i++) sb_printf(&b, "  %s\n", ports.v[i]);
+    if (!ports.n) sb_puts(&b, "  none found (or no access)\n");
+    sv_free(&ports);
+    if (is_file(KBD_KEYMAP)) sb_printf(&b, "Keypad Sym keymap: %s\n", KBD_KEYMAP);
 
     strv probs;
     sv_init(&probs);
@@ -193,7 +207,7 @@ static void setup_destroy(screen_t *s)
 screen_t *setup_new(void)
 {
     setup_t *x = xcalloc(1, sizeof *x);
-    screen_init(&x->s, "Setup & install", "Enter:install/update `:back");
+    screen_init(&x->s, "Setup & install", "Enter:install/update esc:back");
     x->s.draw = setup_draw;
     x->s.key = setup_key;
     x->s.show = setup_show;
@@ -292,12 +306,24 @@ static void v_rigbaud(screen_t *s, char *b, size_t n)
     else scopy(b, n, "default");
 }
 
-static void v_font(screen_t *s, char *b, size_t n)
+static void v_lcdfont(screen_t *s, char *b, size_t n)
 {
     (void)s;
-    const char *f = cfg_str(&ZL.cfg, "ui.console_font", "");
-    if (!on_linux_console()) scopy(b, n, "(terminal's own font)");
-    else scopy(b, n, *f ? f : "system default");
+    scopy(b, n, cfg_str(&ZL.cfg, "ui.lcd_font", "6x12"));
+}
+
+static void v_monfont(screen_t *s, char *b, size_t n)
+{
+    (void)s;
+    scopy(b, n, cfg_str(&ZL.cfg, "ui.monitor_font", "auto"));
+}
+
+/* The font settings belong to the framebuffer mode: show them on a
+ * CardputerZero (or whenever that mode is running). */
+static int on_cardputer(screen_t *s)
+{
+    (void)s;
+    return fbterm_active() || is_file(KBD_KEYMAP);
 }
 
 static void v_pw(screen_t *s, char *b, size_t n)
@@ -481,24 +507,33 @@ static void e_layout(screen_t *s)
     }
 }
 
-static void e_font(screen_t *s)
+static void e_lcdfont(screen_t *s)
 {
     (void)s;
-    if (!on_linux_console()) {
-        ui_message("ZeroLink is running in a terminal window or over SSH. Change the size with the "
-                   "terminal's own font setting (e.g. Ctrl-+); the layout adapts automatically.",
-                   "Display scale");
-        return;
-    }
-    int c = ui_choose("Console font", FONT_LABELS, FONT_COUNT, 0);
+    static const char *const opts[] = {"Small 6x12 (53x14)", "Normal 8x16 (40x10)"};
+    static const char *const vals[] = {"6x12", "8x16"};
+    int cur = !strcmp(cfg_str(&ZL.cfg, "ui.lcd_font", "6x12"), "8x16");
+    int c = ui_choose("LCD font", opts, 2, cur);
     if (c < 0) return;
-    char msg[256];
-    if (set_console_font(FONT_SIZES[c], msg, sizeof msg) == 0) {
-        cfg_set_str(&ZL.cfg, "ui.console_font", FONT_SIZES[c]);
-        cfg_save(&ZL.cfg);
-        clearok(curscr, TRUE);
-    }
-    ui_notify("%s", msg);
+    cfg_set_str(&ZL.cfg, "ui.lcd_font", vals[c]);
+    cfg_save(&ZL.cfg);
+    fbterm_notify_settings(); /* the framebuffer host re-lays out now */
+}
+
+static void e_monfont(screen_t *s)
+{
+    (void)s;
+    static const char *const opts[] = {"Auto (fits the screen)", "6x12", "8x16", "12x24", "16x32"};
+    static const char *const vals[] = {"auto", "6x12", "8x16", "12x24", "16x32"};
+    const char *now = cfg_str(&ZL.cfg, "ui.monitor_font", "auto");
+    int cur = 0;
+    for (int i = 0; i < 5; i++)
+        if (!strcmp(now, vals[i])) cur = i;
+    int c = ui_choose("Monitor font (HDMI)", opts, 5, cur);
+    if (c < 0) return;
+    cfg_set_str(&ZL.cfg, "ui.monitor_font", vals[c]);
+    cfg_save(&ZL.cfg);
+    fbterm_notify_settings();
 }
 
 static void e_adv(screen_t *s)
@@ -525,7 +560,8 @@ static const field_t SETTINGS_FIELDS[] = {
     {"Mercury bw", v_merbw, e_merbw, NULL},
     {"AX.25 baud", v_ax25, e_ax25, NULL},
     {"Layout", v_layout, e_layout, NULL},
-    {"Font size", v_font, e_font, NULL},
+    {"LCD font", v_lcdfont, e_lcdfont, on_cardputer},
+    {"Monitor font", v_monfont, e_monfont, on_cardputer},
     {"Stop on exit", v_stop, e_stop, NULL},
     {"Advanced", v_adv, e_adv, NULL},
 };
@@ -548,7 +584,7 @@ static void plain_free(screen_t *s) { free(s); }
 screen_t *settings_new(void)
 {
     settings_t *x = xcalloc(1, sizeof *x);
-    screen_init(&x->s, "Settings", "Enter:edit `:back (auto-saves)");
+    screen_init(&x->s, "Settings", "Enter:edit esc:back (auto-saves)");
     x->s.draw = settings_draw;
     x->s.key = settings_key;
     x->s.destroy = plain_free;
@@ -611,7 +647,7 @@ static int adv_key(screen_t *s, int k)
 screen_t *advanced_new(void)
 {
     settings_t *x = xcalloc(1, sizeof *x);
-    screen_init(&x->s, "Advanced", "Enter:edit `:back");
+    screen_init(&x->s, "Advanced", "Enter:edit esc:back");
     x->s.draw = adv_draw;
     x->s.key = adv_key;
     x->s.destroy = plain_free;

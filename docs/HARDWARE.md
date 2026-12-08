@@ -14,9 +14,12 @@ What ZeroLink assumes from this:
 
 - **arm64 Debian 13 (trixie)**, which Raspberry Pi OS is based on. The
   scripts also handle armhf.
-- The UI fits the **LCD console**: 40×10 characters with the default 8×16
-  font, 53×14 with Terminus 6×12 (**Settings → Font size** for now, or
-  `scripts/setup-console-font.sh` for boot).
+- ZeroLink starts from the **launcher** and draws on the LCD framebuffer
+  itself: 53×14 cells with Terminus 6×12 (default) or 40×10 with 8×16
+  (**Settings → LCD font**). Over SSH it is a normal terminal app.
+- The **keyboard** is the TCA8418 keypad, read through evdev. Its Sym symbols
+  have key codes of their own, defined by the stock keymap
+  `/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map` (see below).
 - The radio's sound card and PTT go through **USB** (Digirig, AIOC,
   SignaLink, or a radio with a built-in USB codec).
 - **512 MB RAM**: Mercury builds with one job, and only one modem runs at a time.
@@ -25,30 +28,64 @@ What ZeroLink assumes from this:
 ## Bigger screens
 
 ZeroLink switches to its **large layout** (sidebar and split panes) whenever
-the terminal is at least 80×24, and back when it shrinks. **Settings →
+the screen is at least 80×24 cells, and back when it shrinks. **Settings →
 Layout** can pin either layout.
 
-| Setup | Console size | What to do |
-|-------|--------------|------------|
-| CardputerZero LCD, 8×16 font | 40×10 | nothing (compact) |
-| CardputerZero LCD, 6×12 font | 53×14 | Settings → Font size → Small |
-| CardputerZero + 1080p HDMI | 240×67 (8×16), 160×45 (12×24), 120×33 (16×32) | install **External display helper**; pick a bigger font if the text is too small |
-| uConsole (1280×720 panel) | 160×45 (8×16), 106×30 (12×24) | nothing; terminal or console both work |
+| Setup | Cells | What to do |
+|-------|-------|------------|
+| CardputerZero LCD, 6×12 font | 53×14 | nothing (compact) |
+| CardputerZero LCD, 8×16 font | 40×10 | Settings → LCD font → 8x16 |
+| CardputerZero + 1080p HDMI | 120×33 (16×32 font, auto) | plug it in; Settings → Monitor font for another size |
+| CardputerZero + 720p HDMI | 106×30 (12×24 font, auto) | plug it in |
+| uConsole (1280×720 panel) | the terminal's size | nothing; terminal or console both work |
 | SSH / desktop terminal | the window size | nothing |
 
-**External display helper (experimental).** The CardputerZero's text console
-stays on the LCD when HDMI is plugged in. `scripts/setup-display.sh`
-installs `/usr/local/sbin/zerolink-display` and a udev rule on DRM hotplug
-events. The helper finds the framebuffer behind the connected HDMI/DP
-connector by matching sysfs device links (not driver names, which we have
-not seen on the real board yet) and moves ttys 1–6 there with `con2fbmap`,
-then back to the LCD on unplug. `zerolink-display status` shows what it
-detects. If it guesses wrong, set `LCD_FB=` / `EXT_FB=` in
-`/etc/default/zerolink-display`. Remove it with
-`setup-display.sh --remove`.
+**How the CardputerZero picks a screen** (the same rules as QSO-Zero):
 
-ZeroLink's sidebar and `zerolink doctor` list connected displays from
-`/sys/class/drm/*/status`, whether or not the helper is installed.
+1. If an HDMI or DP connector in `/sys/class/drm/*/status` says
+   `connected`, use the large framebuffer (wider or taller than 480 px).
+2. Otherwise use the LCD named by `APPLAUNCH_LINUX_FBDEV_DEVICE` (set by
+   the launcher), or else the smallest framebuffer.
+3. Check again every 2 seconds and move when that changes.
+
+On a monitor the font is the largest Terminus size that still gives at
+least 100×30 cells, or 80×24 when nothing does. A font is doubled on very
+large screens, and the cells are centred. A framebuffer taller than it is
+wide (a portrait panel) is drawn rotated 90° clockwise.
+`zerolink doctor` lists the framebuffers, their sizes, and the keyboards it
+found.
+
+Nothing about the console is changed: no `con2fbmap`, no `setfont`, no udev
+rules. ZeroLink draws only while it runs.
+
+## The CardputerZero keyboard
+
+The TCA8418 keypad driver sends real key codes for the fn layer: fn + F / X /
+Z / C are the arrow keys and fn + L / M are PgUp / PgDn. The Sym layer is
+different. Each symbol has a key code of its own, and the stock console
+keymap gives them their meaning. For example, code 43 is `^` (US layout:
+`\`), 53 is `(`, 92 is `/`, 27 is `@`. A program that reads evdev with a
+US table types the wrong symbols.
+
+ZeroLink's framebuffer mode reads that keymap file (32 entries on the
+current image) and has the same table built in for when the file is
+missing. It applies the table only to the built-in keypad: a device named
+like `tca8418` / `m5stack` / `cardputer`, or, if the keypad reports no name,
+any nameless keyboard on a system that has the keymap file. USB keyboards
+keep the US layout. Shift, Ctrl and Alt work on both.
+
+Because those symbols are Sym chords, ZeroLink never binds a command to `;`
+`,` `.` `/` `` ` `` or any other symbol key. It uses letters, digits, the
+arrows, esc, Enter and Ctrl.
+
+**Exit.** As in the other launcher apps, holding esc for one second exits.
+While esc is down ZeroLink shows "Hold esc to exit". A shorter press is
+delivered as esc (back) when the key is released.
+
+**Permissions.** The launcher runs apps as the logged-in user. Drawing on
+`/dev/fb*` needs the `video` group, and reading `/dev/input/event*` needs
+`input`. `install.sh` and **Setup → Device permissions** add both, on the
+CardputerZero only.
 
 ## Radio interfaces and PTT settings
 
@@ -96,21 +133,25 @@ ZeroLink drops `freq=` from the connect URL and you tune the radio yourself
 1. Flash the M5Stack image (or Raspberry Pi OS Lite trixie arm64). Boot it
    and connect to Wi-Fi.
 2. `sudo ./install.sh`, then run `zerolink` and enter your callsign.
-3. **Setup → Device permissions**, then log out and back in.
-4. **Settings → Font size → Small 6×12**, if 40×10 feels cramped (and
-   **Setup → Boot console font** to make it the boot default).
-5. Check the keyboard: do the arrow, Esc and Ctrl keys arrive? (If not,
-   `j`/`k`, `` ` `` and the digit shortcuts still work. Note what the
-   keyboard driver sends so the key maps can be tuned.)
+3. **Setup → Device permissions**, then reboot. ZeroLink should be in the
+   launcher.
+4. Open it from the launcher. Check the keyboard: arrows (fn + F/X/Z/C),
+   Sym symbols in a text field (Compose → To: `Sym` keys such as `@` `/`),
+   and holding esc to exit. `zerolink doctor` lists the keyboards; the
+   keypad should say "Sym layer". If a key is wrong, note its code from
+   `evtest`.
+5. **Settings → LCD font → 8x16** if 53×14 is too small to read.
 6. **Setup → Install everything** (Mercury takes a long time).
 7. Plug in the radio interface. **Setup → System check** should list it.
    **Settings → Audio in/out and PTT**.
 8. **Modems → ARDOP → Start**, then **View log**: it should show the sound
    card opened.
 9. Key test: **Modems → Show command** lets you run the modem by hand.
-   `mercury -Q` keys PTT for one second.
+   `mercury -Q` keys PTT for one second. **This transmits**: use a dummy
+   load or a clear frequency.
 10. **Connect → Telnet** first, to prove the account and password. Then
     **Connect → ARDOP / Mercury / AX.25 → Find gateway**.
-11. Optional: **Setup → External display helper**, then plug in HDMI. Check
-    `zerolink-display status` and `ls /sys/class/graphics/` and note the
-    framebuffer names, so the helper's detection can be confirmed.
+11. Plug in an HDMI monitor while ZeroLink runs: within 2 seconds it should
+    move to the monitor in the large layout, and back to the LCD on unplug.
+    If not, note `ls /sys/class/graphics/`, `cat /sys/class/graphics/fb*/name`
+    and `cat /sys/class/drm/*/status`.

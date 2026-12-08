@@ -9,6 +9,8 @@
 #include <unistd.h>
 
 #include "demo.h"
+#include "fbdev.h"
+#include "fbterm.h"
 #include "installer.h"
 #include "paths.h"
 #include "pat.h"
@@ -21,14 +23,16 @@
 
 static void usage(FILE *f)
 {
-    fputs("usage: zerolink [--demo] [command]\n"
+    fputs("usage: zerolink [--demo] [--fb[=DEV] | --tty] [command]\n"
           "\n"
           "  (no command)       start the UI\n"
           "  --demo             use a throwaway sandbox with sample mail\n"
+          "  --fb[=/dev/fbN]    draw on the framebuffer (automatic from the CardputerZero launcher)\n"
+          "  --tty              use this terminal even without one being detected\n"
           "  doctor             installed tools, sound cards, ports, displays, problems\n"
           "  install [all|COMPONENT...]\n"
           "                     run the helper install scripts (uses sudo); components:\n"
-          "                     pat ardop mercury ax25 hamlib permissions font display\n"
+          "                     pat ardop mercury ax25 hamlib permissions\n"
           "  modem start|stop|status|cmd [ardop|mercury|ax25|rig]\n"
           "  sync               write ZeroLink settings into Pat's config.json\n"
           "  version            print the version\n",
@@ -83,25 +87,58 @@ static int cmd_modem(int argc, char **argv)
     return rc;
 }
 
-static void restore_font(void)
-{
-    const char *f = cfg_str(&ZL.cfg, "ui.console_font", "");
-    char msg[256];
-    if (*f && on_linux_console()) set_console_font(f, msg, sizeof msg);
-}
-
 static void start_hook(void)
 {
     if (!*cfg_callsign(&ZL.cfg)) first_run();
+}
+
+/* SIGTERM/SIGHUP while the UI runs: leave like Quit does. */
+static void terminate_hook(void)
+{
+    ui_end();
+    if (cfg_bool(&ZL.cfg, "ui.stop_modems_on_exit")) svc_stop_all();
+    cfg_free(&ZL.cfg);
+    exit(0);
+}
+
+static int run_ui(void *unused)
+{
+    (void)unused;
+    setlocale(LC_ALL, ""); /* again: the framebuffer host may have set a UTF-8 locale */
+    ui_hooks_t hooks = {zl_header, zl_sidebar, zl_refresh, 2000, zl_layout_pref};
+    zl_refresh();
+    ui_init(&hooks);
+    ui_on_terminate(terminate_hook);
+    ui_run(home_new(), *cfg_callsign(&ZL.cfg) ? NULL : start_hook);
+    ui_end();
+    if (cfg_bool(&ZL.cfg, "ui.stop_modems_on_exit")) svc_stop_all();
+    return 0;
+}
+
+/* The CardputerZero launcher starts apps with the LCD framebuffer and no
+ * terminal: draw on the framebuffer ourselves. Anywhere with a terminal
+ * (SSH, a desktop, the uConsole, the Linux console) use it as it is. */
+static int want_framebuffer(int force)
+{
+    if (force) return force > 0;
+    const char *l = getenv("APPLAUNCH_LINUX_FBDEV_DEVICE");
+    if (l && *l) return 1;
+    return !isatty(0) && !isatty(1) && fbdev_available();
 }
 
 int main(int argc, char **argv)
 {
     setlocale(LC_ALL, "");
     signal(SIGPIPE, SIG_IGN);
-    int i = 1, demo = 0;
+    int i = 1, demo = 0, fb_force = 0;
+    const char *fbdev = "auto";
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "--demo")) demo = 1;
+        else if (!strcmp(argv[i], "--fb")) fb_force = 1;
+        else if (!strncmp(argv[i], "--fb=", 5)) {
+            fb_force = 1;
+            fbdev = argv[i] + 5;
+        } else if (!strcmp(argv[i], "--tty")) fb_force = -1;
         else if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-V")) {
             puts("ZeroLink " ZL_VERSION);
             return 0;
@@ -163,17 +200,23 @@ int main(int argc, char **argv)
         usage(stderr);
         rc = 2;
     } else {
-        if (!isatty(0) || !isatty(1)) {
-            fputs("zerolink: the UI needs a terminal\n", stderr);
-            return 2;
+        int fb = want_framebuffer(fb_force);
+        if (fb) {
+            rc = fbterm_run(fbdev, "auto", run_ui, NULL);
+            if (rc < 0) {
+                fprintf(stderr, "zerolink: cannot open the framebuffer %s (in the video group?)\n", fbdev);
+                if (!isatty(0) || fb_force > 0) return 1;
+                fb = 0; /* fall back to this terminal */
+                rc = 0;
+            }
         }
-        restore_font();
-        ui_hooks_t hooks = {zl_header, zl_sidebar, zl_refresh, 2000, zl_layout_pref};
-        zl_refresh();
-        ui_init(&hooks);
-        ui_run(home_new(), *cfg_callsign(&ZL.cfg) ? NULL : start_hook);
-        ui_end();
-        if (cfg_bool(&ZL.cfg, "ui.stop_modems_on_exit")) svc_stop_all();
+        if (!fb) {
+            if (!isatty(0) || !isatty(1)) {
+                fputs("zerolink: the UI needs a terminal or a framebuffer (--fb)\n", stderr);
+                return 2;
+            }
+            rc = run_ui(NULL);
+        }
     }
     cfg_free(&ZL.cfg);
     pat_binary_reset();

@@ -19,10 +19,6 @@ const component_t COMPONENTS[COMPONENT_COUNT] = {
     {"hamlib", "Hamlib rig control", "install-hamlib.sh", "rigctld", "rigctld from Debian, for CAT PTT and QSY"},
     {"permissions", "Device permissions", "setup-permissions.sh", NULL,
      "Adds you to audio/dialout/gpio groups + CM108 udev rule"},
-    {"font", "Boot console font", "setup-console-font.sh", NULL,
-     "Makes Terminus 6x12 the default so 53x14 fits the LCD"},
-    {"display", "External display helper", "setup-display.sh", NULL,
-     "Moves the console to HDMI when a display is plugged in"},
 };
 
 int component_by_key(const char *key)

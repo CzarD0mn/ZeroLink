@@ -7,6 +7,8 @@
  * uses that. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <linux/input.h>
 #include <libgen.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -19,6 +21,10 @@
 
 #include "../src/config.h"
 #include "../src/demo.h"
+#include "../src/fbdev.h"
+#include "../src/fbterm.h"
+#include "../src/font.h"
+#include "../src/kbd.h"
 #include "../src/mailbox.h"
 #include "../src/modems.h"
 #include "../src/pat.h"
@@ -71,7 +77,7 @@ static const char *sv_after(const strv *a, const char *flag)
 static void test_cfg(config_t *c, const char *ptt)
 {
     cfg_init_defaults(c);
-    cfg_set_str(c, "station.callsign", "KD9XYZ");
+    cfg_set_str(c, "station.callsign", "K1ABC");
     cfg_set_str(c, "ptt.method", ptt);
 }
 
@@ -136,13 +142,13 @@ static void test_config(void)
     cfg_load(&c, path);
     CHECK(cfg_int(&c, "ardop.port", 0) == 8515);
     CHECK_STR(cfg_callsign(&c), "");
-    cfg_set_str(&c, "station.callsign", "kd9xyz");
+    cfg_set_str(&c, "station.callsign", "k1abc");
     CHECK(cfg_save(&c) == 0);
     cfg_free(&c);
 
     config_t again;
     cfg_load(&again, path);
-    CHECK_STR(cfg_callsign(&again), "KD9XYZ");
+    CHECK_STR(cfg_callsign(&again), "K1ABC");
     CHECK(cfg_int(&again, "mercury.port", 0) == 8300);
     cfg_free(&again);
 
@@ -179,7 +185,7 @@ static void test_config(void)
     cfg_free(&c);
 
     /* Validation. */
-    const char *good_calls[] = {"W1AW", "KD9XYZ", "N0CALL-10", "VE3ABC", "2E0XYZ", "DB0DFR"};
+    const char *good_calls[] = {"W1AW", "K1ABC", "N0CALL-10", "VE3ABC", "2E0XYZ", "DB0DFR"};
     for (size_t i = 0; i < sizeof good_calls / sizeof *good_calls; i++) CHECK(valid_callsign(good_calls[i]));
     const char *bad_calls[] = {"", "HELLO", "W1AW-16", "W1 AW"};
     for (size_t i = 0; i < sizeof bad_calls / sizeof *bad_calls; i++) CHECK(!valid_callsign(bad_calls[i]));
@@ -333,7 +339,7 @@ static void test_pat_settings(void)
     test_cfg(&c, "vox");
     cfg_set_str(&c, "station.locator", "en52");
     pat_apply_settings(pat, &c);
-    CHECK_STR(ostr(pat, "mycall"), "KD9XYZ");
+    CHECK_STR(ostr(pat, "mycall"), "K1ABC");
     CHECK_STR(ostr(pat, "locator"), "EN52");
     CHECK_STR(ostr(obj(pat, "ardop"), "addr"), "localhost:8515");
     CHECK(obj(obj(obj(pat, "ardop"), "arq_bandwidth"), "Max")->valueint == 500);
@@ -519,7 +525,7 @@ static void test_generated_configs(void)
 
     test_cfg(&c, "rts");
     s = direwolf_conf(&c);
-    CONTAINS(s, "MYCALL KD9XYZ");
+    CONTAINS(s, "MYCALL K1ABC");
     CONTAINS(s, "PTT /dev/ttyUSB0 RTS");
     CONTAINS(s, "AGWPORT 8000");
     CONTAINS(s, "MODEM 1200");
@@ -587,6 +593,146 @@ static int process_alive(int pid)
     st[n] = 0;
     char *rp = strrchr(st, ')');
     return !(rp && rp[1] == ' ' && rp[2] == 'Z');
+}
+
+
+/* ---- CardputerZero keyboard ---------------------------------------- */
+
+static int tr(int code, int builtin, int mods)
+{
+    kbev_t e;
+    if (!kbd_translate(code, builtin, mods, &e)) return -1;
+    return e.key == KB_CHAR ? e.ch : 1000 + e.key;
+}
+
+static void test_keyboard(void)
+{
+    current = "keyboard";
+    /* The stock keymap from a real device: 32 Sym entries. */
+    CHECK(kbd_load_keymap("fixtures/tca8418_keypad_m5stack_keymap.map") == 32);
+    CHECK(kbd_keymap_from_file());
+    CHECK(tr(43, 1, 0) == '^');  /* Sym+6 on the keypad ... */
+    CHECK(tr(43, 0, 0) == '\\'); /* ... is a backslash on a USB keyboard */
+    CHECK(tr(26, 1, 0) == '!');
+    CHECK(tr(26, 0, 0) == '[');
+    CHECK(tr(53, 1, 0) == '(');
+    CHECK(tr(94, 1, 0) == ')');
+    CHECK(tr(92, 1, 0) == '/');
+    CHECK(tr(27, 1, 0) == '@');
+    CHECK(tr(KEY_A, 1, 0) == 'a');
+    CHECK(tr(KEY_A, 1, KB_SHIFT) == 'A');
+    CHECK(tr(KEY_1, 0, KB_SHIFT) == '!');
+    CHECK(tr(KEY_UP, 1, 0) == 1000 + KB_UP);       /* fn+F */
+    CHECK(tr(KEY_PAGEDOWN, 1, 0) == 1000 + KB_PGDN); /* fn+M */
+    CHECK(tr(KEY_ESC, 1, 0) == 1000 + KB_ESC);
+    /* Without the file the same table is built in. */
+    CHECK(kbd_load_keymap("fixtures/no-such-keymap.map") == 0);
+    CHECK(!kbd_keymap_from_file());
+    CHECK(tr(43, 1, 0) == '^');
+    CHECK(kbd_is_builtin_name("tca8418_keypad"));
+    CHECK(kbd_is_builtin_name("M5Stack CardputerZero Keyboard"));
+    CHECK(!kbd_is_builtin_name("Logitech USB Keyboard"));
+
+    /* Events through a FIFO (a nameless device = the keypad). */
+    char fifo[ZL_PATH];
+    path_join(fifo, sizeof fifo, sandbox, "kbd.fifo");
+    CHECK(mkfifo(fifo, 0600) == 0);
+    setenv("ZEROLINK_KEYMAP", "fixtures/tca8418_keypad_m5stack_keymap.map", 1);
+    CHECK(kbd_open(fifo) == 1);
+    CHECK(kbd_builtin(0));
+    int w = open(fifo, O_WRONLY);
+    struct input_event ev[] = {
+        {.type = EV_KEY, .code = KEY_LEFTSHIFT, .value = 1}, {.type = EV_KEY, .code = KEY_A, .value = 1},
+        {.type = EV_KEY, .code = KEY_A, .value = 0},         {.type = EV_KEY, .code = KEY_LEFTSHIFT, .value = 0},
+        {.type = EV_KEY, .code = 92, .value = 1},            {.type = EV_KEY, .code = 92, .value = 0},
+        {.type = EV_KEY, .code = KEY_ESC, .value = 1},       {.type = EV_KEY, .code = KEY_ESC, .value = 2},
+        {.type = EV_KEY, .code = KEY_ESC, .value = 0},
+    };
+    CHECK(write(w, ev, sizeof ev) == (ssize_t)sizeof ev);
+    kbev_t out[16];
+    int n = kbd_read(0, out, 16);
+    CHECK(n == 4);
+    if (n == 4) {
+        CHECK(out[0].key == KB_CHAR && out[0].ch == 'A');
+        CHECK(out[1].key == KB_CHAR && out[1].ch == '/');
+        CHECK(out[2].key == KB_ESC_HOLDING);
+        CHECK(out[3].key == KB_ESC); /* short press: back, on release */
+    }
+    kbev_t hold;
+    CHECK(!kbd_tick(&hold));
+    close(w);
+    kbd_close();
+    unsetenv("ZEROLINK_KEYMAP");
+}
+
+/* ---- framebuffer mode ---------------------------------------------- */
+
+static void test_font(void)
+{
+    current = "font";
+    font_t f;
+    font_builtin(&f);
+    CHECK(f.w == 6 && f.h == 9);
+    const uint8_t *a = font_glyph(&f, 'A');
+    int bits = 0;
+    for (int i = 0; i < f.h; i++) bits += a[i] != 0;
+    CHECK(bits > 4);
+    CHECK(font_glyph(&f, 0x2500) == font_glyph(&f, '-')); /* box drawing stand-ins */
+    CHECK(font_glyph(&f, 0x2502) == font_glyph(&f, '|'));
+    CHECK(font_glyph(&f, 0x250c) == font_glyph(&f, '+'));
+    CHECK(font_glyph(&f, 0x4e2d) == font_glyph(&f, '?'));
+    font_free(&f);
+
+    if (is_file("/usr/share/consolefonts/Uni2-Terminus16.psf.gz")) {
+        CHECK(font_load_size(&f, "8x16") == 0);
+        CHECK(f.w == 8 && f.h == 16 && f.nmap > 200);
+        CHECK(font_glyph(&f, 0x2500) != font_glyph(&f, '-')); /* has real box drawing */
+        CHECK(font_glyph(&f, 0x00fc) != font_glyph(&f, '?')); /* u umlaut */
+        font_free(&f);
+        CHECK(font_load_size(&f, "6x12") == 0 && f.w == 6 && f.h == 12);
+        font_free(&f);
+    } else {
+        printf("  (console fonts not installed: skipped Terminus checks)\n");
+    }
+    CHECK(font_load_size(&f, "7x13") < 0);
+}
+
+static void test_pick(void)
+{
+    current = "cell size";
+    int size, scale;
+    fbterm_pick(320, 170, 0, "6x12", "auto", &size, &scale); /* the LCD: 53x14 */
+    CHECK(size == 0 && scale == 1);
+    fbterm_pick(320, 170, 0, "8x16", "auto", &size, &scale); /* 40x10 */
+    CHECK(size == 1 && scale == 1);
+    fbterm_pick(1920, 1080, 1, "6x12", "auto", &size, &scale); /* 16x32: 120x33 */
+    CHECK(size == 3 && scale == 1);
+    fbterm_pick(1280, 720, 1, "6x12", "auto", &size, &scale); /* 12x24: 106x30 */
+    CHECK(size == 2 && scale == 1);
+    fbterm_pick(3840, 2160, 1, "6x12", "auto", &size, &scale); /* 16x32 doubled: 120x33 */
+    CHECK(size == 3 && scale == 2);
+    fbterm_pick(800, 480, 1, "6x12", "auto", &size, &scale); /* 8x16: 100x30 */
+    CHECK(size == 1 && scale == 1);
+    fbterm_pick(1920, 1080, 1, "6x12", "12x24", &size, &scale); /* forced */
+    CHECK(size == 2 && scale == 1);
+}
+
+static void test_fbfile(void)
+{
+    current = "framebuffer file";
+    char spec[ZL_PATH + 32];
+    snprintf(spec, sizeof spec, "%s/fb.raw:170x320:16", sandbox); /* a portrait panel */
+    setenv("ZEROLINK_FB_FILE", spec, 1);
+    CHECK(fbdev_available());
+    fbdev_t fb;
+    CHECK(fbdev_open(&fb, "auto") == 0);
+    CHECK(fb.rotate && fbdev_width(&fb) == 320 && fbdev_height(&fb) == 170 && !fb.is_external);
+    fbdev_fill(&fb, 0, 0, 1, 1, 0xff0000); /* drawing (0,0) = panel (169,0) */
+    CHECK(((uint16_t *)fb.mem)[169] == 0xf800);
+    fbdev_fill(&fb, 319, 169, 1, 1, 0x0000ff); /* drawing (319,169) = panel (0,319) */
+    CHECK(((uint16_t *)fb.mem)[319 * 170] == 0x001f);
+    fbdev_close(&fb);
+    unsetenv("ZEROLINK_FB_FILE");
 }
 
 static int fake_rigctld(int argc, char **argv)
@@ -665,6 +811,10 @@ int main(int argc, char **argv)
     test_argv();
     test_generated_configs();
     test_sysinfo();
+    test_keyboard();
+    test_font();
+    test_pick();
+    test_fbfile();
     test_service(self);
 
     char *rm[] = {"rm", "-rf", sandbox, NULL};

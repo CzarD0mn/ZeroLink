@@ -8,7 +8,7 @@ typedef struct {
     const char *key, *title, *script, *binary, *note;
 } component_t;
 
-#define COMPONENT_COUNT 8
+#define COMPONENT_COUNT 6
 extern const component_t COMPONENTS[COMPONENT_COUNT];
 
 int component_by_key(const char *key);

@@ -128,7 +128,7 @@ static void folder_destroy(screen_t *s)
 screen_t *folder_new(const char *folder)
 {
     folder_t *f = xcalloc(1, sizeof *f);
-    screen_init(&f->s, folder_title(folder), "Enter:read d:del a:archive `:back");
+    screen_init(&f->s, folder_title(folder), "Enter:read d:del a:archive esc:back");
     scopy(f->folder, sizeof f->folder, folder);
     pager_init(&f->preview, 0);
     f->s.draw = folder_draw;
@@ -367,7 +367,7 @@ static void compose_destroy(screen_t *s)
 screen_t *compose_new(const char *to, const char *subject, const char *body)
 {
     compose_t *c = xcalloc(1, sizeof *c);
-    screen_init(&c->s, "Compose", "Enter:edit  p:post  `:back");
+    screen_init(&c->s, "Compose", "Enter:edit  p:post  esc:back");
     c->to = xstrdup(to);
     c->cc = xstrdup("");
     c->subject = xstrdup(subject);

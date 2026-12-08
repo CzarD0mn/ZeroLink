@@ -102,6 +102,11 @@ git_checkout() {
   echo "$dir"
 }
 
+# The M5Stack CardputerZero: its launcher (APPLaunch) or its keypad keymap.
+is_cardputer() {
+  [[ -d /usr/share/APPLaunch || -f /usr/share/keymaps/tca8418_keypad_m5stack_keymap.map ]]
+}
+
 add_user_to_groups() {
   local user="$1"; shift
   [[ "$user" == "root" ]] && return 0

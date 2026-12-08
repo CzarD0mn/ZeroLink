@@ -7,8 +7,12 @@
 #   sudo ./install.sh --uninstall  remove ZeroLink (Pat, modems and settings stay)
 #   PREFIX=/usr sudo -E ./install.sh
 #
-# ZeroLink is C (ncursesw + cJSON). Building needs a compiler and two -dev
-# packages; it takes well under a minute on the CM0.
+# ZeroLink is C (ncursesw, cJSON, libvterm, zlib). Building needs a compiler
+# and the -dev packages; it takes about a minute on the CM0.
+#
+# On the CardputerZero (detected by its launcher or keypad keymap) this also
+# adds the launcher entry, the console fonts the framebuffer mode draws
+# with, and the video/input groups; other machines get none of that.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -36,7 +40,10 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 need=()
-for pkg in build-essential pkg-config libncurses-dev libcjson-dev alsa-utils; do
+is_cardputer() { [[ -d /usr/share/APPLaunch || -f /usr/share/keymaps/tca8418_keypad_m5stack_keymap.map ]]; }
+pkgs=(build-essential pkg-config libncurses-dev libcjson-dev libvterm-dev zlib1g-dev alsa-utils)
+if is_cardputer; then pkgs+=(console-setup-linux); fi   # Terminus fonts for the LCD/HDMI
+for pkg in "${pkgs[@]}"; do
   dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed" || need+=("$pkg")
 done
 if [[ ${#need[@]} -gt 0 ]]; then
@@ -56,9 +63,30 @@ fi
 echo "==> Installing to $prefix"
 make -C "$here" PREFIX="$prefix" install
 
+if is_cardputer; then
+  # The launcher starts ZeroLink without a terminal: it draws on the
+  # framebuffer (video) and reads the keypad (input) itself.
+  u="${SUDO_USER:-}"
+  if [[ -n "$u" && "$u" != root ]]; then
+    for g in video input; do
+      if getent group "$g" >/dev/null && ! id -nG "$u" | tr ' ' '\n' | grep -qx "$g"; then
+        usermod -aG "$g" "$u" && echo "==> Added $u to $g (reboot to apply)"
+      fi
+    done
+  fi
+  if systemctl list-unit-files APPLaunch.service >/dev/null 2>&1; then
+    systemctl restart APPLaunch.service || true   # show ZeroLink in the launcher now
+  fi
+fi
+
 if [[ $with_all -eq 1 ]]; then
   bash "$prefix/share/zerolink/scripts/install-all.sh"
 fi
 
 echo
-echo "Run 'zerolink' to start (or 'zerolink --demo' to look around first)."
+if is_cardputer; then
+  echo "Open ZeroLink from the launcher (hold esc for a second to exit),"
+  echo "or run 'zerolink' over SSH / on the console."
+else
+  echo "Run 'zerolink' to start (or 'zerolink --demo' to look around first)."
+fi

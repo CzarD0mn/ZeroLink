@@ -22,12 +22,9 @@ char *tool_version(const char *binary); /* malloc'd, NULL if missing */
  * reported under /sys/class/drm (0 if none or unknown). */
 int external_displays(char *names, size_t n);
 /* Running on a Linux virtual console (where setfont works)? */
-int on_linux_console(void);
-
-#define FONT_COUNT 4
-extern const char *const FONT_SIZES[FONT_COUNT];  /* "6x12", "8x16", ... */
-extern const char *const FONT_LABELS[FONT_COUNT];
-/* Apply a Terminus console font by size; 0 on success. */
-int set_console_font(const char *size, char *msg, size_t n);
+/* "/dev/fb1  fb_st7789v  320x170  16 bpp" for each framebuffer. */
+int framebuffers(strv *out);
+/* Names of keyboard-like input devices (the CardputerZero keypad marked). */
+int keyboards(strv *out);
 
 #endif

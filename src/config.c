@@ -30,7 +30,7 @@ static const char DEFAULTS[] =
     "\"mercury\": {\"port\": 8300, \"broadcast_port\": 8100, \"bandwidth\": 2300, \"extra_args\": \"\"},"
     "\"ax25\": {\"modem\": 1200, \"agw_port\": 8000, \"kiss_port\": 8001, \"extra_args\": \"\"},"
     "\"ui\": {\"stop_modems_on_exit\": true, \"last_transport\": \"ardop\","
-    "        \"layout\": \"auto\", \"console_font\": \"\"},"
+    "        \"layout\": \"auto\", \"lcd_font\": \"6x12\", \"monitor_font\": \"auto\"},"
     "\"last_target\": {},"
     "\"favorites\": []"
     "}";
