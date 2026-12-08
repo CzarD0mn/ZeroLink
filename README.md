@@ -75,14 +75,41 @@ After that:
 - **The radio must answer.** Starting rigctld, ZeroLink asks the radio for its
   frequency. If it does not answer, ZeroLink tries the profile's fallback
   Hamlib model (Debian 12's Hamlib 4.5 has no QMX or X6200 model), then the
-  radio's other serial ports. A fallback that works is saved. Every attempt
-  is written to the rigctld log (**Modems → Rig control → View log**).
+  radio's other serial ports. A fallback that works is saved. Models the
+  installed Hamlib doesn't list (`rigctld -l`) are skipped, and once Hamlib
+  has the radio's own model ZeroLink switches back to it. Every attempt is
+  written to the rigctld log (**Modems → Rig control → View log**).
 - **Data mode before each HF connect.** For ARDOP and Mercury, ZeroLink puts
   the radio in USB-D / DATA-U (Hamlib `PKTUSB`) with a 3 kHz filter. A radio
   without a data mode gets USB at the widest filter it accepts (3000, 2900,
   2800, 2700 or 2400 Hz). **Settings → Data mode** turns this off.
 - **Modems → Rig control → Test radio** shows the frequency and mode the
   radio reports, and **Set data mode now** sets the mode without connecting.
+
+### Hamlib version
+
+`zerolink install hamlib` installs the Hamlib in your OS's repositories.
+`zerolink install hamlib-latest` (**Setup → Hamlib 4.7.2 (latest)**, or
+`sudo ./install.sh --hamlib-latest`) installs Hamlib 4.7.2 or newer, and
+fails unless that Hamlib has the **QRP Labs QMX (2057)** and **Xiegu X6200
+(3091)** models:
+
+1. Debian 13 (trixie): from `trixie-backports` (4.7.2-1~bpo13+1). If apt
+   doesn't list backports, `/etc/apt/sources.list.d/zerolink-trixie-backports.sources`
+   is added. Backports packages install only when asked for, so nothing else
+   on the system is upgraded from there.
+2. Newer Debian: the normal archive (forky and sid have 4.7.2).
+3. If no repository has it (Debian 12, Ubuntu, ...): the pinned release
+   (`HAMLIB_VERSION`, URL and SHA-256 in `scripts/versions.env`) is built
+   into `/opt/zerolink/hamlib-4.7.2` and its tools linked into
+   `/usr/local/bin`. That copy keeps its own libhamlib, so Debian's (which
+   Dire Wolf uses) is untouched. Expect 30+ minutes on a CM0 (90 s on a
+   4-core x86 machine). `scripts/install-hamlib.sh --remove-source` takes it
+   out again; `--source` builds it even when apt has a good one.
+
+The Setup row and `zerolink doctor` show the installed version and whether it
+has both models. Debian 13's own Hamlib (4.6.2) already has them too; 4.7.2
+adds the QMX's 230400-baud CAT and other fixes.
 
 One `rigctld` serves everything: Pat tunes the radio to the gateway's
 frequency through it, the modems key PTT through it, and ZeroLink reads and
@@ -199,7 +226,9 @@ need. You can also do it from the shell:
 ```sh
 zerolink install all              # = permissions pat hamlib ax25 ardop mercury
 zerolink install pat ardop        # just these
+zerolink install hamlib-latest    # Hamlib 4.7.2+ with the QMX and X6200 models
 sudo ./install.sh --all           # ZeroLink and the whole radio stack in one go
+sudo ./install.sh --all --hamlib-latest   # the same, with Hamlib 4.7.2+
 ```
 
 > **Mercury takes a long time to build on the CM0 (estimated 30+ minutes,
@@ -340,7 +369,12 @@ Verified in a cloud container (x86-64, not on the CardputerZero yet):
   to the TS-480 backend, with a clear error when nothing answers. The tests
   run the probe, the model fallback and the USB fallback against a fake
   rigctld, and the device scan against a fake QMX + Digirig.
-- 316 unit-test checks pass. Valgrind shows no memory errors and no leaks
+- `install-hamlib.sh --latest` on Debian 13 (a trixie chroot): adds
+  trixie-backports and upgrades Hamlib 4.6.2 to 4.7.2-1~bpo13+1 with the
+  QMX and X6200 models; Dire Wolf 1.7 from trixie still runs against it. On
+  Ubuntu 24.04 (Hamlib 4.5.5 only) it builds the pinned 4.7.2 release
+  instead, checksum checked, and `zerolink install hamlib-latest` runs it.
+- 352 unit-test checks pass. Valgrind shows no memory errors and no leaks
   in the tests or in a scripted tour of every screen.
 
 Not verified yet: CAT with a real radio (the profiles' Hamlib models and

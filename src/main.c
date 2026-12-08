@@ -32,7 +32,8 @@ static void usage(FILE *f)
           "  doctor             installed tools, sound cards, ports, displays, problems\n"
           "  install [all|COMPONENT...]\n"
           "                     run the helper install scripts (uses sudo); components:\n"
-          "                     pat ardop mercury ax25 hamlib permissions\n"
+          "                     pat ardop mercury ax25 hamlib permissions,\n"
+          "                     hamlib-latest (Hamlib 4.7.2+ with the QMX and X6200 models)\n"
           "  modem start|stop|status|cmd [ardop|mercury|ax25|rig]\n"
           "  sync               write ZeroLink settings into Pat's config.json\n"
           "  version            print the version\n",

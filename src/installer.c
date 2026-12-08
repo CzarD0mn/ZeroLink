@@ -9,16 +9,20 @@
 #include <unistd.h>
 
 #include "paths.h"
+#include "radios.h"
+#include "sysinfo.h"
 #include "util.h"
 
 const component_t COMPONENTS[COMPONENT_COUNT] = {
-    {"pat", "Pat (Winlink client)", "install-pat.sh", "pat", "Downloads the official .deb from GitHub"},
-    {"ardop", "ARDOP modem (ardopcf)", "install-ardop.sh", "ardopcf", "Builds ardopcf from source (~5 min)"},
-    {"mercury", "Mercury HF modem", "install-mercury.sh", "mercury", "Builds Mercury from source (slow on a CM0)"},
-    {"ax25", "AX.25 (Dire Wolf)", "install-ax25.sh", "direwolf", "Dire Wolf + ax25-tools from Debian"},
-    {"hamlib", "Hamlib rig control", "install-hamlib.sh", "rigctld", "rigctld from Debian, for CAT PTT and QSY"},
+    {"pat", "Pat (Winlink client)", "install-pat.sh", "pat", "Downloads the official .deb from GitHub", NULL},
+    {"ardop", "ARDOP modem (ardopcf)", "install-ardop.sh", "ardopcf", "Builds ardopcf from source (~5 min)", NULL},
+    {"mercury", "Mercury HF modem", "install-mercury.sh", "mercury", "Builds Mercury from source (slow on a CM0)", NULL},
+    {"ax25", "AX.25 (Dire Wolf)", "install-ax25.sh", "direwolf", "Dire Wolf + ax25-tools from Debian", NULL},
+    {"hamlib", "Hamlib rig control", "install-hamlib.sh", "rigctld", "rigctld from Debian, for CAT PTT and QSY", NULL},
+    {"hamlib-latest", "Hamlib " HAMLIB_LATEST " (latest)", "install-hamlib.sh", "rigctld",
+     "Hamlib " HAMLIB_LATEST "+ with QMX + X6200 models, from backports or built (slow)", "--latest"},
     {"permissions", "Device permissions", "setup-permissions.sh", NULL,
-     "Adds you to audio/dialout/gpio groups + CM108 udev rule"},
+     "Adds you to audio/dialout/gpio groups + CM108 udev rule", NULL},
 };
 
 int component_by_key(const char *key)
@@ -31,6 +35,7 @@ int component_by_key(const char *key)
 int component_installed(int i)
 {
     if (!COMPONENTS[i].binary) return -1;
+    if (!strcmp(COMPONENTS[i].key, "hamlib-latest")) return hamlib_check(NULL, 0) == 2;
     char *p = which(COMPONENTS[i].binary);
     free(p);
     return p != NULL;
@@ -56,6 +61,7 @@ int install_run(const char *const keys[], int nkeys)
             return 2;
         }
         sv_pushf(&a, "%s/%s", path_scripts_dir(), COMPONENTS[i].script);
+        if (COMPONENTS[i].arg) sv_push(&a, COMPONENTS[i].arg);
     } else {
         sv_pushf(&a, "%s/install-all.sh", path_scripts_dir());
         for (int i = 0; i < nkeys; i++)
@@ -81,5 +87,45 @@ int install_run(const char *const keys[], int nkeys)
         signal(SIGINT, old);
     }
     sv_free(&a);
+    return rc;
+}
+
+const char *const HAMLIB_MUST[HAMLIB_MUST_COUNT] = {"qmx", "x6200"};
+static const char *const MUST_LABEL[HAMLIB_MUST_COUNT] = {"QMX", "X6200"};
+
+int version_cmp(const char *a, const char *b)
+{
+    for (;;) {
+        char *ea, *eb;
+        long x = strtol(a, &ea, 10), y = strtol(b, &eb, 10);
+        if (x != y) return x < y ? -1 : 1;
+        int ma = *ea == '.', mb = *eb == '.'; /* stop at "~rc1", "-1", the end */
+        if (!ma && !mb) return 0;
+        a = ma ? ea + 1 : "";
+        b = mb ? eb + 1 : "";
+    }
+}
+
+int hamlib_check(char *out, size_t n)
+{
+    char *v = tool_version("rigctld");
+    if (!v) {
+        if (out && n) snprintf(out, n, "missing");
+        return -1;
+    }
+    char lacks[64] = "";
+    for (int i = 0; i < HAMLIB_MUST_COUNT; i++) {
+        const radio_t *r = radio_find(HAMLIB_MUST[i]);
+        if (r && hamlib_has_model(r->model) != 1) {
+            size_t L = strlen(lacks);
+            snprintf(lacks + L, sizeof lacks - L, "%s%s", L ? " " : "", MUST_LABEL[i]);
+        }
+    }
+    int rc = *lacks ? 0 : version_cmp(v, HAMLIB_LATEST) >= 0 ? 2 : 1;
+    if (out && n) {
+        if (rc) snprintf(out, n, "%s", v);
+        else snprintf(out, n, "%s, no %s", v, lacks);
+    }
+    free(v);
     return rc;
 }

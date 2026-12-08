@@ -33,6 +33,7 @@ void install_components(const char *const keys[], int n)
     install_args_t a = {keys, n};
     int rc = ui_run_external(install_fn, &a);
     pat_binary_reset();
+    hamlib_forget();
     ui_notify(rc == 0 ? "Install finished" : "Install failed (exit %d)", rc);
     if (rc == 0) zl_save();
     zl_refresh();
@@ -47,10 +48,19 @@ char *doctor_report(const config_t *c)
     sb_puts(&b, "Tools:\n");
     for (int i = 0; i < COMPONENT_COUNT; i++) {
         if (!COMPONENTS[i].binary) continue;
+        int dup = 0;
+        for (int j = 0; j < i; j++) dup |= COMPONENTS[j].binary && !strcmp(COMPONENTS[j].binary, COMPONENTS[i].binary);
+        if (dup) continue;
         char *v = tool_version(COMPONENTS[i].binary);
         sb_printf(&b, "  %-9s %s\n", COMPONENTS[i].binary, v ? v : "MISSING");
         free(v);
     }
+    char hv[64];
+    int hc = hamlib_check(hv, sizeof hv);
+    if (hc == 2) sb_puts(&b, "  Hamlib has the QMX and X6200 models\n");
+    else if (hc == 1) sb_printf(&b, "  Hamlib has the QMX and X6200 models (" HAMLIB_LATEST " is newer)\n");
+    else if (hc == 0)
+        sb_printf(&b, "  ! Hamlib %s: zerolink install hamlib-latest (Setup) gets " HAMLIB_LATEST "\n", hv);
     /* Every kind of sound device, whatever the scan setting. */
     dev_opt_t o[DEV_MAX];
     unsigned all = SCAN_USB | SCAN_BUILTIN | SCAN_HDMI;
@@ -76,6 +86,12 @@ char *doctor_report(const config_t *c)
         int found = rig_port(c, port, sizeof port) == 0;
         sb_printf(&b, "Radio: %s, Hamlib model %ld, CAT %s%s, %d baud\n", r ? r->name : "custom",
                   cfg_int(c, "rig.model", 1), found ? port : "not found", found ? "" : " !", rig_baud(c));
+        int want = r ? r->model : (int)cfg_int(c, "rig.model", 1);
+        if (hamlib_has_model(want) == 0)
+            sb_printf(&b, "  ! this Hamlib has no model %d%s: install Hamlib " HAMLIB_LATEST "\n", want,
+                      r && r->fallback ? " (the older backend is used)" : "");
+        else if (r && cfg_int(c, "rig.model", 1) != r->model && hamlib_has_model(r->model) == 1)
+            sb_printf(&b, "  Hamlib now has model %d: the next rigctld start switches to it\n", r->model);
     } else {
         sb_puts(&b, "Radio: no CAT control (tune by hand)\n");
     }
@@ -126,6 +142,7 @@ typedef struct {
     screen_t s;
     listpos_t p;
     char *versions[COMPONENT_COUNT];
+    int ok[COMPONENT_COUNT];
 } setup_t;
 
 #define SETUP_ROWS (COMPONENT_COUNT + 2) /* all + components + check */
@@ -136,6 +153,14 @@ static void setup_show(screen_t *s)
     for (int i = 0; i < COMPONENT_COUNT; i++) {
         free(x->versions[i]);
         x->versions[i] = COMPONENTS[i].binary ? tool_version(COMPONENTS[i].binary) : NULL;
+        x->ok[i] = x->versions[i] != NULL;
+        if (!strcmp(COMPONENTS[i].key, "hamlib-latest")) { /* "4.6.2" / "4.5.5, no QMX X6200" */
+            char v[64];
+            int hc = hamlib_check(v, sizeof v);
+            free(x->versions[i]);
+            x->versions[i] = hc < 0 ? NULL : xstrdup(v);
+            x->ok[i] = hc == 2;
+        }
     }
 }
 
@@ -159,7 +184,7 @@ static void setup_draw(screen_t *s, WINDOW *w, int h, int wd)
             snprintf(label, sizeof label, "%c %s", i < 9 ? '1' + i : ' ', COMPONENTS[c].title);
             if (COMPONENTS[c].binary) {
                 right = x->versions[c] ? x->versions[c] : "missing";
-                ra = x->versions[c] ? A(C_OK, 0) : A(C_BAD, 0);
+                ra = x->ok[c] ? A(C_OK, 0) : x->versions[c] ? A(C_DIM, 0) : A(C_BAD, 0);
             }
         }
         draw_row(w, r, 0, wd, label, right, ra, i == x->p.sel);
@@ -646,9 +671,20 @@ static void e_rig(screen_t *s)
     cfg_set_str(&ZL.cfg, "audio.capture", "auto");
     cfg_set_str(&ZL.cfg, "audio.playback", "auto");
     zl_save();
+    char hl[200] = "";
+    if (hamlib_has_model(r->model) == 0) {
+        char *v = tool_version("rigctld");
+        if (r->fallback)
+            snprintf(hl, sizeof hl, "\n\nYour Hamlib (%s) has no model %d, so ZeroLink uses %d until you install Hamlib "
+                     HAMLIB_LATEST ": Setup -> Hamlib " HAMLIB_LATEST " (latest).", v ? v : "?", r->model, r->fallback);
+        else
+            snprintf(hl, sizeof hl, "\n\nYour Hamlib (%s) has no model %d. Install Hamlib " HAMLIB_LATEST
+                     ": Setup -> Hamlib " HAMLIB_LATEST " (latest).", v ? v : "?", r->model);
+        free(v);
+    }
     char *m = xasprintf("%s\n\nZeroLink set: Hamlib model %d, CAT %d baud, PTT over CAT, CAT port and sound card on "
-                        "auto, and %s mode before HF connects.\n\nModems -> Rig control -> Test radio checks it.",
-                        r->notes, r->model, r->baud, strcmp(r->data_mode, "USB") ? "USB-D (data)" : "USB");
+                        "auto, and %s mode before HF connects.%s\n\nModems -> Rig control -> Test radio checks it.",
+                        r->notes, r->model, r->baud, strcmp(r->data_mode, "USB") ? "USB-D (data)" : "USB", hl);
     ui_message(m, r->name);
     free(m);
     changed();

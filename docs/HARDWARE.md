@@ -146,6 +146,9 @@ ZeroLink drops `freq=` from the connect URL and you tune the radio yourself
    `evtest`.
 5. **Settings → LCD font → 8x16** if 53×14 is too small to read.
 6. **Setup → Install everything** (Mercury takes a long time).
+   For a QMX or X6200, also **Setup → Hamlib 4.7.2 (latest)** (from
+   trixie-backports, a minute or two). The System check should then say
+   "Hamlib has the QMX and X6200 models" and rigctld 4.7.2.
 7. Plug in the radio. **Settings → Radio** and pick it; read the note it
    shows and make those settings on the radio. **Setup → System check**
    should list its serial port and sound card, and say which ones ZeroLink

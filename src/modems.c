@@ -13,8 +13,10 @@
 #include <unistd.h>
 
 #include "devices.h"
+#include "installer.h"
 #include "paths.h"
 #include "rigctl.h"
+#include "sysinfo.h"
 
 const svc_spec_t SERVICES[SVC_COUNT] = {
     {"ardop", "ARDOP (ardopcf)", "ardopcf", "ardop", "ardop.port"},
@@ -513,9 +515,12 @@ void svc_stop_all(void)
         if (svc_pid(i)) svc_stop(i, tmp, sizeof tmp);
 }
 
-/* Start rigctld and check the radio answers. Tries the configured model,
- * then the profile's fallback (older Hamlib), on the CAT port and, when it
- * is automatic, on the radio's other serial interfaces. */
+/* Start rigctld and check the radio answers. Tries the profile's own
+ * Hamlib model, the configured one (a fallback saved on older Hamlib) and
+ * the profile's fallback, skipping models this Hamlib doesn't list, on the
+ * CAT port and, when it is automatic, on the radio's other serial
+ * interfaces. Whichever answers is saved, so a QMX moved to the TS-480
+ * backend on Hamlib 4.5 moves back to the QMX one after a Hamlib update. */
 static int rig_start(config_t *c, char *msg, size_t n)
 {
     if (svc_pid(SVC_RIG)) {
@@ -524,7 +529,32 @@ static int rig_start(config_t *c, char *msg, size_t n)
     }
     const radio_t *r = cfg_radio(c);
     int model = (int)cfg_int(c, "rig.model", 1);
-    int models[2] = {model, r && r->fallback && r->fallback != model ? r->fallback : 0};
+    int want[3] = {r ? r->model : model, model, r ? r->fallback : 0};
+    int models[3], nm = 0;
+    char hv[64] = "";
+    for (int i = 0; i < 3; i++) {
+        int dup = !want[i];
+        for (int j = 0; j < nm; j++) dup |= models[j] == want[i];
+        for (int j = 0; j < i; j++) dup |= want[j] == want[i];
+        if (dup) continue;
+        if (hamlib_has_model(want[i]) == 0) {
+            if (!*hv) {
+                char *v = tool_version("rigctld");
+                snprintf(hv, sizeof hv, "%s", v ? v : "?");
+                free(v);
+            }
+            svc_log(SVC_RIG, "Hamlib %s has no model %d%s", hv, want[i],
+                    r && want[i] == r->model ? "; install Hamlib " HAMLIB_LATEST " (Setup, or zerolink install hamlib-latest)"
+                                             : "");
+            continue;
+        }
+        models[nm++] = want[i];
+    }
+    if (!nm) {
+        snprintf(msg, n, "Hamlib %s has no model for %s. Install Hamlib " HAMLIB_LATEST ": Setup -> Hamlib " HAMLIB_LATEST
+                 " (latest).", hv, r ? r->name : "this radio");
+        return -1;
+    }
     char ports[5][160];
     int np = 0;
     if (model == 1) { /* dummy rig: nothing to probe */
@@ -540,8 +570,7 @@ static int rig_start(config_t *c, char *msg, size_t n)
     }
     const char *name = r ? r->name : "The radio";
     for (int p = 0; p < np; p++) {
-        for (int m = 0; m < 2; m++) {
-            if (!models[m]) continue;
+        for (int m = 0; m < nm; m++) {
             g_try_model = models[m];
             snprintf(g_try_port, sizeof g_try_port, "%s", ports[p]);
             int rc = svc_spawn(c, SVC_RIG, msg, n);
@@ -562,7 +591,7 @@ static int rig_start(config_t *c, char *msg, size_t n)
             if (ok) {
                 svc_log(SVC_RIG, "%s answered on %s (Hamlib model %d): %.6f MHz", name, ports[p], models[m], hz / 1e6);
                 snprintf(msg, n, "%s answered on %s: %.6f MHz", name, shortp, hz / 1e6);
-                if (models[m] != model) { /* older Hamlib: remember the fallback */
+                if (models[m] != model) { /* a fallback on older Hamlib, or back to the real model */
                     cfg_set_int(c, "rig.model", models[m]);
                     cfg_save(c);
                 }

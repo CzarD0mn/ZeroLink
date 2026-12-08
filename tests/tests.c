@@ -24,6 +24,7 @@
 #include "../src/fbdev.h"
 #include "../src/fbterm.h"
 #include "../src/font.h"
+#include "../src/installer.h"
 #include "../src/kbd.h"
 #include "../src/devices.h"
 #include "../src/radios.h"
@@ -969,6 +970,53 @@ static void test_rig(void)
     CONTAINS(msg, "did not answer");
     CHECK(svc_pid(SVC_RIG) == 0);
     unsetenv("FAKE_RIG_DEAD_MODEL");
+
+    /* Hamlib 4.5.5 lists no QMX model: ZeroLink doesn't try 2057 at all (it
+     * would answer here, nothing is dead) and uses the TS-480 backend. */
+    setenv("FAKE_HAMLIB_MODELS", "1 2 1020 2028 3087 3088", 1);
+    setenv("FAKE_HAMLIB_VERSION", "4.5.5", 1);
+    hamlib_forget();
+    CHECK(hamlib_has_model(2028) == 1);
+    CHECK(hamlib_has_model(2057) == 0);
+    char hv[64];
+    CHECK(hamlib_check(hv, sizeof hv) == 0);
+    CHECK_STR(hv, "4.5.5, no QMX X6200");
+    CHECK(component_installed(component_by_key("hamlib-latest")) == 0);
+    cfg_set_str(&c, "rig.radio", "qmx");
+    cfg_set_int(&c, "rig.model", 2057);
+    CHECK(svc_start(&c, SVC_RIG, msg, sizeof msg) == 0);
+    CHECK(cfg_int(&c, "rig.model", 0) == 2028);
+    char *log = svc_tail(SVC_RIG, 40);
+    CONTAINS(log, "Hamlib 4.5.5 has no model 2057; install Hamlib 4.7.2");
+    free(log);
+    svc_stop(SVC_RIG, msg, sizeof msg);
+
+    /* After `zerolink install hamlib-latest`: 4.7.2 has both models, and the
+     * QMX goes back from the saved TS-480 fallback to its own model. */
+    setenv("FAKE_HAMLIB_MODELS", "1 2 1020 2028 2057 3087 3088 3091", 1);
+    setenv("FAKE_HAMLIB_VERSION", "4.6.2", 1);
+    hamlib_forget();
+    CHECK(hamlib_check(hv, sizeof hv) == 1);
+    CHECK_STR(hv, "4.6.2");
+    setenv("FAKE_HAMLIB_VERSION", "4.7.2", 1);
+    CHECK(hamlib_check(hv, sizeof hv) == 2);
+    CHECK(component_installed(component_by_key("hamlib-latest")) == 1);
+    CHECK(svc_start(&c, SVC_RIG, msg, sizeof msg) == 0);
+    CHECK(cfg_int(&c, "rig.model", 0) == 2057);
+    cfg_load(&saved, cfgpath);
+    CHECK(cfg_int(&saved, "rig.model", 0) == 2057);
+    cfg_free(&saved);
+    svc_stop(SVC_RIG, msg, sizeof msg);
+
+    /* A Hamlib with neither model: say what to install, start nothing. */
+    setenv("FAKE_HAMLIB_MODELS", "1 2", 1);
+    hamlib_forget();
+    CHECK(svc_start(&c, SVC_RIG, msg, sizeof msg) < 0);
+    CONTAINS(msg, "Install Hamlib 4.7.2");
+    CHECK(svc_pid(SVC_RIG) == 0);
+    unsetenv("FAKE_HAMLIB_MODELS");
+    unsetenv("FAKE_HAMLIB_VERSION");
+    hamlib_forget();
     cfg_free(&c);
 }
 
@@ -978,6 +1026,24 @@ static void test_rig(void)
  * FAKE_RIG_NO_PKT=1: the radio has no data mode (M PKTUSB -> RPRT -1). */
 static int fake_rigctld(int argc, char **argv)
 {
+    /* -l lists FAKE_HAMLIB_MODELS (nothing if unset: "can't tell"), --version
+     * says FAKE_HAMLIB_VERSION, like the real ones. */
+    if (argc > 1 && !strcmp(argv[1], "-l")) {
+        const char *ms = getenv("FAKE_HAMLIB_MODELS");
+        if (!ms) return 0;
+        printf("initrigs4_dummy: _init called\n Rig #  Mfg                    Model                   Version\n");
+        for (char *e; *ms; ms = e) {
+            long m = strtol(ms, &e, 10);
+            if (e == ms) break;
+            printf("%6ld  Fake                   Rig %ld                20250101.0      Stable\n", m, m);
+        }
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "--version")) {
+        const char *v = getenv("FAKE_HAMLIB_VERSION");
+        printf("rigctld Hamlib %s 2026-01-01T00:00:00Z SHA=0 64-bit\n", v ? v : "4.5.5");
+        return 0;
+    }
     int port = 0, model = 0;
     for (int i = 1; i + 1 < argc; i++) {
         if (!strcmp(argv[i], "-t")) port = atoi(argv[i + 1]);
@@ -1028,6 +1094,51 @@ static int fake_rigctld(int argc, char **argv)
         if (in) fclose(in);
         else close(c);
     }
+}
+
+/* ---- Hamlib version and models ------------------------------------- */
+
+static void test_hamlib(void)
+{
+    current = "hamlib";
+    int m[8];
+    const char *list = "initrigs4_dummy: _init called\n"
+                       " Rig #  Mfg                    Model                   Version         Status      Macro\n"
+                       "     1  Hamlib                 Dummy                   20221128.0      Stable      RIG_MODEL_DUMMY\n"
+                       "  2057  QRPLabs                QMX                     20250515.2      Beta        RIG_MODEL_QRPLABS_QMX\n"
+                       "  3091  Xiegu                  X6200                   20250517.1      Stable      RIG_MODEL_X6200\n";
+    CHECK(hamlib_parse_list(list, m, 8) == 3);
+    CHECK(m[0] == 1 && m[1] == 2057 && m[2] == 3091);
+    CHECK(hamlib_parse_list("", m, 8) == 0);
+    CHECK(hamlib_parse_list(list, m, 2) == 2);
+
+    CHECK(version_cmp("4.7.2", "4.7.2") == 0);
+    CHECK(version_cmp("4.6.2", "4.7.2") < 0);
+    CHECK(version_cmp("4.10", "4.7.2") > 0);
+    CHECK(version_cmp("4.7", "4.7.0") == 0);
+    CHECK(version_cmp("4.7.2~rc1", "4.7.2") == 0);
+    CHECK(version_cmp("5.0", "4.7.2") > 0);
+
+    /* The installer script and ZeroLink agree on the version and models. */
+    char *env = read_file("../scripts/versions.env", NULL);
+    CHECK(env != NULL);
+    if (env) {
+        CONTAINS(env, "HAMLIB_VERSION=\"" HAMLIB_LATEST "\"");
+        char want[64] = "", *p = strstr(env, "HAMLIB_REQUIRED_MODELS=\"");
+        for (int i = 0; i < HAMLIB_MUST_COUNT; i++) {
+            const radio_t *r = radio_find(HAMLIB_MUST[i]);
+            CHECK(r != NULL);
+            if (r) snprintf(want + strlen(want), sizeof want - strlen(want), "%s%d", i ? " " : "", r->model);
+        }
+        CHECK(p != NULL);
+        if (p) {
+            p += strlen("HAMLIB_REQUIRED_MODELS=\"");
+            CHECK(!strncmp(p, want, strlen(want)) && p[strlen(want)] == '"');
+        }
+        free(env);
+    }
+    CHECK(component_by_key("hamlib-latest") >= 0);
+    CHECK_STR(COMPONENTS[component_by_key("hamlib-latest")].arg, "--latest");
 }
 
 /* ---- sysinfo ------------------------------------------------------- */
@@ -1091,6 +1202,7 @@ int main(int argc, char **argv)
     test_argv();
     test_generated_configs();
     test_sysinfo();
+    test_hamlib();
     make_devroot();
     test_radios();
     test_devices();

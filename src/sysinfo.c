@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -96,6 +97,54 @@ char *tool_version(const char *name)
     }
     free(text);
     return out;
+}
+
+int hamlib_parse_list(const char *text, int *models, int max)
+{
+    /* "  2057  QRPLabs   QMX   20250515.2   Beta   RIG_MODEL_QRPLABS_QMX";
+     * Hamlib 4.5 also prints "initrigs4_...: _init called" lines. */
+    int n = 0;
+    for (const char *l = text; l && *l && n < max;) {
+        const char *p = l;
+        while (*p == ' ' || *p == '\t') p++;
+        char *end;
+        long m = strtol(p, &end, 10);
+        if (end > p && (*end == ' ' || *end == '\t') && m > 0) models[n++] = (int)m;
+        const char *nl = strchr(l, '\n');
+        l = nl ? nl + 1 : NULL;
+    }
+    return n;
+}
+
+#define HAMLIB_MAX_MODELS 2048
+static int g_models[HAMLIB_MAX_MODELS], g_nmodels = -1;
+static char g_models_path[512];
+static struct timespec g_models_mtime;
+
+void hamlib_forget(void) { g_nmodels = -1; }
+
+int hamlib_has_model(int model)
+{
+    char *path = which("rigctld");
+    struct stat st;
+    if (!path || stat(path, &st)) { /* stat follows the /usr/local/bin link */
+        free(path);
+        return -1;
+    }
+    if (g_nmodels < 0 || strcmp(path, g_models_path) || st.st_mtim.tv_sec != g_models_mtime.tv_sec ||
+        st.st_mtim.tv_nsec != g_models_mtime.tv_nsec) {
+        char *argv[] = {path, "-l", NULL};
+        char *text = NULL;
+        g_nmodels = run_capture(argv, NULL, &text, 5000) == 0 ? hamlib_parse_list(text, g_models, HAMLIB_MAX_MODELS) : 0;
+        free(text);
+        snprintf(g_models_path, sizeof g_models_path, "%s", path);
+        g_models_mtime = st.st_mtim;
+    }
+    free(path);
+    if (g_nmodels <= 0) return -1;
+    for (int i = 0; i < g_nmodels; i++)
+        if (g_models[i] == model) return 1;
+    return 0;
 }
 
 int external_displays(char *names, size_t n)

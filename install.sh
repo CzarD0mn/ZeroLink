@@ -4,6 +4,10 @@
 #
 #   sudo ./install.sh              build, then install to /usr/local
 #   sudo ./install.sh --all        also install Pat + all modems (= Setup > Install everything)
+#   sudo ./install.sh --hamlib-latest
+#                                  also install Hamlib 4.7.2+ (QMX + X6200 models) from
+#                                  Debian backports, or built from source if no repo has it;
+#                                  with --all, in place of Debian's Hamlib
 #   sudo ./install.sh --uninstall  remove ZeroLink (Pat, modems and settings stay)
 #   PREFIX=/usr sudo -E ./install.sh
 #
@@ -22,12 +26,13 @@ if [[ $EUID -ne 0 ]]; then
   exec sudo PREFIX="$prefix" bash "$0" "$@"
 fi
 
-mode=install; with_all=0
+mode=install; with_all=0; hamlib_latest=0
 for a in "$@"; do
   case "$a" in
     --all) with_all=1 ;;
+    --hamlib-latest) hamlib_latest=1 ;;
     --uninstall) mode=uninstall ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown option $a" >&2; exit 2 ;;
   esac
 done
@@ -79,8 +84,13 @@ if is_cardputer; then
   fi
 fi
 
-if [[ $with_all -eq 1 ]]; then
-  bash "$prefix/share/zerolink/scripts/install-all.sh"
+scripts="$prefix/share/zerolink/scripts"
+if [[ $with_all -eq 1 && $hamlib_latest -eq 1 ]]; then
+  bash "$scripts/install-all.sh" --hamlib-latest
+elif [[ $with_all -eq 1 ]]; then
+  bash "$scripts/install-all.sh"
+elif [[ $hamlib_latest -eq 1 ]]; then
+  bash "$scripts/install-hamlib.sh" --latest
 fi
 
 echo
