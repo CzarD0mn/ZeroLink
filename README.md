@@ -42,6 +42,78 @@ helper scripts that install Pat and each modem on the device (see
 - **PTT methods**: VOX, serial RTS/DTR (Digirig), CM108 GPIO (AIOC), Pi GPIO,
   or CAT through Hamlib `rigctld`. Each one is mapped to the right flag for
   each modem.
+- **Radio (CAT control)**: pick your radio and ZeroLink sets up Hamlib for it
+  (see below).
+- **Audio devices**: scans for sound cards, with filters for what it looks at
+  (see below).
+
+## Radios (CAT control)
+
+**Settings → Radio** has profiles for QRP and portable radios. The profiles
+come from QSO-Zero, which also gives the CAT and sound-card details:
+
+| Radio | Hamlib model | CAT | Winlink mode | Notes |
+|-------|--------------|-----|--------------|-------|
+| QRP Labs QMX / QMX+ | 2057 (TS-480 2028 on older Hamlib) | USB, 115200 | USB, 3200 Hz | needs the QMX firmware with SSB |
+| Xiegu G90 + Digirig | 3088 | 19200 | USB-D | |
+| Xiegu X6100 | 3087 | USB, 19200 | USB-D | |
+| Xiegu X6200 | 3091 (X6100 3087 on older Hamlib) | USB, 19200 | USB-D | |
+| Icom IC-705 | 3085 | USB, 19200 | USB-D | |
+| Yaesu FT-891 + Digirig | 1036 | 9600 | USB-D | 100 W: turn it down |
+| Yaesu FT-817 / FT-818 + Digirig | 1020 / 1041 | 4800 | USB-D (DIG, USER-U) | not tried yet |
+| Elecraft KX2 / KX3 | 2044 / 2045 | 38400 | USB-D (DATA A) | not tried yet |
+| any other radio | the number from `rigctl -l` | you set it | USB-D | |
+
+Picking a radio sets the Hamlib model, the CAT baud, PTT over CAT, and an
+automatic CAT port and sound card. The note shown when you pick a radio
+lists the settings to make on the radio itself (CAT rate, data input, ...).
+After that:
+
+- **Automatic CAT port.** ZeroLink looks for the radio in
+  `/dev/serial/by-id` (QMX, Icom, CP2105, CP210x, ...) and saves by-id names,
+  so a port that changes from ttyUSB0 to ttyUSB1 still works.
+- **The radio must answer.** Starting rigctld, ZeroLink asks the radio for its
+  frequency. If it does not answer, ZeroLink tries the profile's fallback
+  Hamlib model (Debian 12's Hamlib 4.5 has no QMX or X6200 model), then the
+  radio's other serial ports. A fallback that works is saved. Every attempt
+  is written to the rigctld log (**Modems → Rig control → View log**).
+- **Data mode before each HF connect.** For ARDOP and Mercury, ZeroLink puts
+  the radio in USB-D / DATA-U (Hamlib `PKTUSB`) with a 3 kHz filter. A radio
+  without a data mode gets USB at the widest filter it accepts (3000, 2900,
+  2800, 2700 or 2400 Hz). **Settings → Data mode** turns this off.
+- **Modems → Rig control → Test radio** shows the frequency and mode the
+  radio reports, and **Set data mode now** sets the mode without connecting.
+
+One `rigctld` serves everything: Pat tunes the radio to the gateway's
+frequency through it, the modems key PTT through it, and ZeroLink reads and
+sets the mode through it. Only one program can own the CAT port, so ZeroLink
+talks to Hamlib this way rather than linking libhamlib itself. rigctld only
+listens on 127.0.0.1.
+
+## Audio devices
+
+**Settings → Audio in / Audio out** list the sound devices found, and
+**Settings → Audio scan** opens a screen that scans for them. Its first line
+picks which kinds to look for:
+
+| Key | Kind | Default |
+|-----|------|---------|
+| `u` | USB sound cards: radio codecs, Digirig, SignaLink, AIOC | on |
+| `b` | built-in: the CardputerZero's ES8388, a Pi's headphone jack | off |
+| `h` | HDMI audio (output only) | off |
+| `s` | software devices: `default`, `pipewire`, `pulse` | off |
+
+`r` scans again (after plugging something in), Enter uses a device for
+input, output or both, and `a` sets both back to `auto`. The choice of kinds
+is saved and applies to the Audio in / out pickers too.
+
+`auto` (the default) picks the radio's USB sound card when a modem starts,
+using the radio profile's name hints (the QMX's codec is "QMX", the
+Digirig's "USB Audio Device"), and the output on the same card as the input.
+Devices are saved as `plughw:CARD=<name>,DEV=0`, so they survive USB
+renumbering. A modem will not start if its sound card is missing; it says
+which one.
+
 
 ## Built for a small computer
 
@@ -174,7 +246,7 @@ the console the terminal does this translation itself.
 ```
 zerolink                    start the UI
 zerolink --demo             UI in a throwaway sandbox with sample mail
-zerolink doctor             versions, sound cards, ports, displays, keyboards, problems
+zerolink doctor             versions, sound cards, serial ports, radio, displays, keyboards
 zerolink install [...]      run the helper install scripts (uses sudo)
 zerolink modem start|stop|status|cmd [ardop|mercury|ax25|rig]
 zerolink sync               write ZeroLink settings into Pat's config.json
@@ -226,7 +298,10 @@ src/
   pat.c             Pat config sync, compose, connect URLs, rmslist parsing
   modems.c          modem command lines, generated configs, daemon manager
   proc.c            streaming child process (pat connect)
-  sysinfo.c         sound cards, ports, displays, keyboards
+  sysinfo.c         tool versions, displays, keyboards
+  devices.c         serial ports (by-id) and sound cards (/proc/asound), scan filters
+  radios.c          QRP radio profiles: Hamlib models, CAT/audio hints, data mode
+  rigctl.c          rigctld client: frequency, mode, data-mode fallback
   installer.c       maps components to helper scripts
   demo.c            sample-mail sandbox
   fbterm.c          framebuffer mode: runs the UI in a pty, draws it with libvterm
@@ -260,10 +335,17 @@ Verified in a cloud container (x86-64, not on the CardputerZero yet):
   (rotated), and 1920×1080 (16×32 font, 120×33, large layout). Sym keys
   type the right symbols, a USB keyboard keeps US symbols, and holding esc
   exits.
-- 223 unit-test checks pass. Valgrind shows no memory errors and no leaks
+- Rig control against Hamlib 4.5's real rigctld (dummy radio): frequency,
+  mode, setting PKTUSB, and the fallback from QMX model 2057 (not in 4.5)
+  to the TS-480 backend, with a clear error when nothing answers. The tests
+  run the probe, the model fallback and the USB fallback against a fake
+  rigctld, and the device scan against a fake QMX + Digirig.
+- 316 unit-test checks pass. Valgrind shows no memory errors and no leaks
   in the tests or in a scripted tour of every screen.
 
-Not verified yet: an over-the-air exchange with an RMS gateway; on the
+Not verified yet: CAT with a real radio (the profiles' Hamlib models and
+CAT settings are from QSO-Zero and the radios' manuals); an over-the-air
+exchange with an RMS gateway; on the
 CardputerZero itself, the launcher entry, the real keypad, the LCD and
 HDMI framebuffers and plugging in a monitor while ZeroLink runs; and build
 times on the CM0. See

@@ -15,7 +15,7 @@ CFLAGS   += -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncatio
 LDLIBS   += $(shell $(PKG) --libs ncursesw libcjson vterm zlib)
 
 BUILD    := build
-CORE     := util paths config mailbox modems pat proc sysinfo installer demo fbdev kbd font fbterm
+CORE     := util paths config mailbox modems pat proc sysinfo installer demo fbdev kbd font fbterm devices radios rigctl
 UI       := ui app screens_mail screens_radio screens_setup
 CORE_OBJ := $(CORE:%=$(BUILD)/%.o)
 UI_OBJ   := $(UI:%=$(BUILD)/%.o)

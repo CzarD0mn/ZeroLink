@@ -37,6 +37,7 @@ screen_t *session_new(const char *url, int service, int send_only);
 screen_t *modems_new(void);
 screen_t *setup_new(void);
 screen_t *settings_new(void);
+screen_t *audiodevs_new(void); /* scan sound devices, with filters */
 screen_t *advanced_new(void);
 void first_run(void);
 char *doctor_report(const config_t *c);

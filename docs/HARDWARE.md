@@ -91,10 +91,10 @@ CardputerZero only.
 
 | Interface | Audio in/out | ZeroLink PTT setting |
 |-----------|--------------|----------------------|
-| Digirig Mobile | USB codec (`plughw:N,0`) | `rts`, device `/dev/ttyUSB0` (or `rigctld` for CAT) |
+| Digirig Mobile | USB codec (`plughw:CARD=Device`) | `rigctld` (CAT) with a radio profile, or `rts` on its port |
 | AIOC (All-In-One Cable) | USB codec | `cm108`, device `/dev/hidrawN`, GPIO 3 |
 | SignaLink USB | USB codec | `vox` |
-| Radio with USB CAT and audio (IC-7300, FT-991A, ...) | its USB codec | `rigctld` + rig model, or `rts` on the CAT port |
+| Radio with USB CAT and audio (QMX, IC-705, X6100, ...) | its USB codec | **Settings → Radio**: CAT, PTT and audio set up for you |
 | Pi GPIO driving a transistor | USB codec | `gpio`, BCM pin (default 17) |
 
 How each PTT method is passed to each modem:
@@ -107,6 +107,10 @@ How each PTT method is passed to each modem:
 | cm108 | `-p DEV` | `method = cm108`, `cm108_gpio` | `PTT CM108 DEV` |
 | gpio | `-g PIN` | `method = gpio`, `gpio_line` | `PTT GPIO PIN` |
 | rigctld | Pat keys PTT (`ptt_ctrl`) | `method = hamlib`, model 2 → rigctld | `PTT RIG 2 localhost:4532` |
+
+Don't key PTT with RTS/DTR on the same serial port rigctld uses for CAT:
+two programs would fight over the port. Use PTT `rigctld` instead
+(ZeroLink warns about this in System check).
 
 When rig control is on, Pat also gets a `zerolink` entry in `hamlib_rigs`,
 so gateway frequencies (`?freq=`) tune the radio. With rig control off,
@@ -142,8 +146,11 @@ ZeroLink drops `freq=` from the connect URL and you tune the radio yourself
    `evtest`.
 5. **Settings → LCD font → 8x16** if 53×14 is too small to read.
 6. **Setup → Install everything** (Mercury takes a long time).
-7. Plug in the radio interface. **Setup → System check** should list it.
-   **Settings → Audio in/out and PTT**.
+7. Plug in the radio. **Settings → Radio** and pick it; read the note it
+   shows and make those settings on the radio. **Setup → System check**
+   should list its serial port and sound card, and say which ones ZeroLink
+   uses. **Modems → Rig control → Test radio** should show the radio's
+   frequency (this does not transmit).
 8. **Modems → ARDOP → Start**, then **View log**: it should show the sound
    card opened.
 9. Key test: **Modems → Show command** lets you run the modem by hand.

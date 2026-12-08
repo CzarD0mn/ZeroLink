@@ -3,7 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "devices.h"
 #include "installer.h"
+#include "modems.h"
+#include "radios.h"
 #include "kbd.h"
 #include "fbterm.h"
 #include "paths.h"
@@ -48,23 +51,34 @@ char *doctor_report(const config_t *c)
         sb_printf(&b, "  %-9s %s\n", COMPONENTS[i].binary, v ? v : "MISSING");
         free(v);
     }
-    audiodev_t *devs;
-    int n = capture_devices(&devs);
-    sb_puts(&b, "\nCapture devices:\n");
-    char alsa[32];
-    for (int i = 0; i < n; i++) {
-        audiodev_alsa(&devs[i], alsa, sizeof alsa);
-        sb_printf(&b, "  %s  %s\n", alsa, devs[i].name);
+    /* Every kind of sound device, whatever the scan setting. */
+    dev_opt_t o[DEV_MAX];
+    unsigned all = SCAN_USB | SCAN_BUILTIN | SCAN_HDMI;
+    for (int cap = 1; cap >= 0; cap--) {
+        int n = dev_audio_list(dev_root(), cap, all, NULL, o, DEV_MAX);
+        sb_printf(&b, "\nSound %s:\n", cap ? "inputs" : "outputs");
+        for (int i = 0; i < n; i++) sb_printf(&b, "  %-24s %s\n", o[i].value, o[i].desc);
+        if (!n) sb_puts(&b, "  none found (/proc/asound)\n");
+        char dev[128];
+        int ok = audio_device(c, cap, dev, sizeof dev) == 0;
+        sb_printf(&b, "  ZeroLink uses: %s%s\n", ok ? dev : "nothing (auto found no USB sound card)",
+                  ok && !dev_audio_present(dev_root(), dev, cap) ? "  ! not plugged in" : "");
     }
-    if (!n) sb_puts(&b, "  none found (arecord -l)\n");
-    free(devs);
     strv ports;
     sv_init(&ports);
     sb_puts(&b, "Serial ports:\n");
-    serial_ports(&ports);
-    for (int i = 0; i < ports.n; i++) sb_printf(&b, "  %s\n", ports.v[i]);
-    if (!ports.n) sb_puts(&b, "  none\n");
-    sv_clear(&ports);
+    int n = dev_serial_list(dev_root(), NULL, o, DEV_MAX);
+    for (int i = 0; i < n; i++) sb_printf(&b, "  %-13s %s\n", o[i].label, o[i].desc);
+    if (!n) sb_puts(&b, "  none\n");
+    if (cfg_bool(c, "rig.enabled")) {
+        const radio_t *r = cfg_radio(c);
+        char port[160];
+        int found = rig_port(c, port, sizeof port) == 0;
+        sb_printf(&b, "Radio: %s, Hamlib model %ld, CAT %s%s, %d baud\n", r ? r->name : "custom",
+                  cfg_int(c, "rig.model", 1), found ? port : "not found", found ? "" : " !", rig_baud(c));
+    } else {
+        sb_puts(&b, "Radio: no CAT control (tune by hand)\n");
+    }
     sb_puts(&b, "HID (CM108):\n");
     hidraw_devices(&ports);
     for (int i = 0; i < ports.n; i++) sb_printf(&b, "  %s\n", ports.v[i]);
@@ -282,15 +296,57 @@ static int vis_rig(screen_t *s) { (void)s; return cfg_bool(&ZL.cfg, "rig.enabled
 
 static void v_call(screen_t *s, char *b, size_t n) { (void)s; scopy(b, n, *cfg_callsign(&ZL.cfg) ? cfg_callsign(&ZL.cfg) : "<required>"); }
 static void v_grid(screen_t *s, char *b, size_t n) { (void)s; show_str(b, n, "station.locator", "-"); }
-static void v_in(screen_t *s, char *b, size_t n) { (void)s; show_str(b, n, "audio.capture", "-"); }
-static void v_out(screen_t *s, char *b, size_t n) { (void)s; show_str(b, n, "audio.playback", "-"); }
+/* "auto (QMX)", "auto (none found)", "Device", "plughw:1,0" */
+static void show_audio(char *b, size_t n, int capture)
+{
+    const char *v = cfg_str(&ZL.cfg, capture ? "audio.capture" : "audio.playback", "auto");
+    char dev[128], sn[64];
+    int found = audio_device(&ZL.cfg, capture, dev, sizeof dev) == 0;
+    dev_short_name(dev_root(), dev, sn, sizeof sn);
+    if (!*v || !strcmp(v, "auto")) snprintf(b, n, "auto (%s)", found ? sn : "none found");
+    else if (!dev_audio_present(dev_root(), v, capture)) snprintf(b, n, "%s (unplugged)", sn);
+    else scopy(b, n, sn);
+}
+static void v_in(screen_t *s, char *b, size_t n) { (void)s; show_audio(b, n, 1); }
+static void v_out(screen_t *s, char *b, size_t n) { (void)s; show_audio(b, n, 0); }
+static void v_scan(screen_t *s, char *b, size_t n)
+{
+    (void)s;
+    char f[64];
+    dev_scan_format(dev_scan_parse(cfg_str(&ZL.cfg, "audio.scan", "usb")), f, sizeof f);
+    scopy(b, n, f);
+}
 static void v_ptt(screen_t *s, char *b, size_t n) { (void)s; show_str(b, n, "ptt.method", "vox"); }
 static void v_pttdev(screen_t *s, char *b, size_t n) { (void)s; show_str(b, n, "ptt.device", "-"); }
 static void v_cm108(screen_t *s, char *b, size_t n) { (void)s; snprintf(b, n, "%ld", cfg_int(&ZL.cfg, "ptt.cm108_gpio", 3)); }
 static void v_gpio(screen_t *s, char *b, size_t n) { (void)s; snprintf(b, n, "%ld", cfg_int(&ZL.cfg, "ptt.gpio_pin", 17)); }
-static void v_rig(screen_t *s, char *b, size_t n) { (void)s; scopy(b, n, cfg_bool(&ZL.cfg, "rig.enabled") ? "on" : "off"); }
+static void v_rig(screen_t *s, char *b, size_t n)
+{
+    (void)s;
+    const radio_t *r = cfg_radio(&ZL.cfg);
+    if (!cfg_bool(&ZL.cfg, "rig.enabled")) scopy(b, n, "none (tune by hand)");
+    else if (r) scopy(b, n, r->name);
+    else snprintf(b, n, "Hamlib model %ld", cfg_int(&ZL.cfg, "rig.model", 1));
+}
 static void v_rigmodel(screen_t *s, char *b, size_t n) { (void)s; snprintf(b, n, "%ld", cfg_int(&ZL.cfg, "rig.model", 1)); }
-static void v_rigdev(screen_t *s, char *b, size_t n) { (void)s; show_str(b, n, "rig.device", "-"); }
+static void v_rigdev(screen_t *s, char *b, size_t n)
+{
+    (void)s;
+    const char *v = cfg_str(&ZL.cfg, "rig.device", "auto");
+    char port[160], sn[64];
+    int found = rig_port(&ZL.cfg, port, sizeof port) == 0;
+    dev_short_name(dev_root(), port, sn, sizeof sn);
+    if (!*v || !strcmp(v, "auto")) snprintf(b, n, "auto (%s)", found ? sn : "none found");
+    else scopy(b, n, sn);
+}
+static void v_datamode(screen_t *s, char *b, size_t n)
+{
+    (void)s;
+    const radio_t *r = cfg_radio(&ZL.cfg);
+    if (!cfg_bool(&ZL.cfg, "rig.data_mode")) scopy(b, n, "off (leave the radio)");
+    else snprintf(b, n, "%s before HF connects", r && !strcmp(r->data_mode, "USB") ? "USB" : "USB-D");
+}
+static int vis_custom_rig(screen_t *s) { (void)s; return cfg_bool(&ZL.cfg, "rig.enabled") && !cfg_radio(&ZL.cfg); }
 static void v_ardbw(screen_t *s, char *b, size_t n) { (void)s; snprintf(b, n, "%ld Hz", cfg_int(&ZL.cfg, "ardop.bandwidth", 500)); }
 static void v_merbw(screen_t *s, char *b, size_t n) { (void)s; snprintf(b, n, "%ld Hz", cfg_int(&ZL.cfg, "mercury.bandwidth", 2300)); }
 static void v_ax25(screen_t *s, char *b, size_t n) { (void)s; snprintf(b, n, "%ld", cfg_int(&ZL.cfg, "ax25.modem", 1200)); }
@@ -302,8 +358,10 @@ static void v_rigbaud(screen_t *s, char *b, size_t n)
 {
     (void)s;
     long v = cfg_int(&ZL.cfg, "rig.baud", 0);
+    int d = rig_baud(&ZL.cfg);
     if (v) snprintf(b, n, "%ld", v);
-    else scopy(b, n, "default");
+    else if (d) snprintf(b, n, "auto (%d)", d);
+    else scopy(b, n, "Hamlib default");
 }
 
 static void v_lcdfont(screen_t *s, char *b, size_t n)
@@ -385,37 +443,52 @@ static void e_pw(screen_t *s)
 
 static void pick_audio(const char *which_key, int capture)
 {
-    audiodev_t *devs;
-    int n = capture ? capture_devices(&devs) : playback_devices(&devs);
-    char **labels = xcalloc((size_t)n + 2, sizeof(char *));
-    char alsa[32];
+    dev_opt_t o[DEV_MAX];
+    unsigned scan = dev_scan_parse(cfg_str(&ZL.cfg, "audio.scan", "usb"));
+    const radio_t *r = cfg_radio(&ZL.cfg);
+    char autod[96];
+    snprintf(autod, sizeof autod, "the %s sound card, found when a modem starts", r ? r->name : "radio's USB");
+    int n = dev_audio_list(dev_root(), capture, scan, autod, o, DEV_MAX - 2);
+    char *labels[DEV_MAX + 2];
+    int cur = 0;
     for (int i = 0; i < n; i++) {
-        audiodev_alsa(&devs[i], alsa, sizeof alsa);
-        labels[i] = xasprintf("%s  %s", alsa, devs[i].name);
+        labels[i] = xasprintf("%-16s %s", o[i].label, o[i].desc);
+        if (!strcmp(o[i].value, cfg_str(&ZL.cfg, which_key, "auto"))) cur = i;
     }
-    labels[n] = xstrdup("default");
+    char f[64];
+    dev_scan_format(scan, f, sizeof f);
+    labels[n] = xasprintf("Scan settings... (now: %s)", f);
     labels[n + 1] = xstrdup("Type a device name...");
-    int c = ui_choose(capture ? "Audio input" : "Audio output", (const char *const *)labels, n + 2, 0);
-    char *value = NULL;
-    if (c >= 0 && c < n) {
-        audiodev_alsa(&devs[c], alsa, sizeof alsa);
-        value = xstrdup(alsa);
-    } else if (c == n) {
-        value = xstrdup("default");
-    } else if (c == n + 1) {
-        value = ui_prompt("ALSA device", cfg_str(&ZL.cfg, which_key, ""), 0);
-    }
+    int c = ui_choose(capture ? "Audio input" : "Audio output", (const char *const *)labels, n + 2, cur);
     for (int i = 0; i < n + 2; i++) free(labels[i]);
-    free(labels);
-    free(devs);
+    if (c == n) {
+        ui_push(audiodevs_new());
+        return;
+    }
+    char *value = NULL;
+    if (c >= 0 && c < n) value = xstrdup(o[c].value);
+    else if (c == n + 1) value = ui_prompt("ALSA device", cfg_str(&ZL.cfg, which_key, ""), 0);
     if (!value || !*value) {
         free(value);
         return;
     }
     cfg_set_str(&ZL.cfg, which_key, str_trim(value));
+    /* The radio's codec does both: offer the other direction on the same card. */
     const char *other = capture ? "audio.playback" : "audio.capture";
-    if (c < n && ui_confirm(capture ? "Use the same device for output?" : "Use the same device for input?", NULL))
-        cfg_set_str(&ZL.cfg, other, str_trim(value));
+    char card[48];
+    dev_audio_card(value, card, sizeof card);
+    if (!strcmp(value, "auto")) {
+        if (strcmp(cfg_str(&ZL.cfg, other, ""), "auto") && ui_confirm(capture ? "Output on auto as well?" : "Input on auto as well?", NULL))
+            cfg_set_str(&ZL.cfg, other, "auto");
+    } else if (card[0]) {
+        char alt[128];
+        snprintf(alt, sizeof alt, "plughw:CARD=%s,DEV=0", card);
+        if (dev_audio_present(dev_root(), alt, !capture) && strcmp(cfg_str(&ZL.cfg, other, ""), alt)) {
+            char q[128];
+            snprintf(q, sizeof q, "Use %s for %s too?", card, capture ? "output" : "input");
+            if (ui_confirm(q, NULL)) cfg_set_str(&ZL.cfg, other, alt);
+        }
+    }
     free(value);
     changed();
 }
@@ -444,18 +517,40 @@ static void e_ptt(screen_t *s)
     changed();
 }
 
-static void pick_device(const char *key, const char *title, int hid)
+static void pick_device(const char *key, const char *title, int hid, const char *auto_desc)
 {
-    strv devs;
-    sv_init(&devs);
-    if (hid) hidraw_devices(&devs);
-    else serial_ports(&devs);
-    sv_push(&devs, "Type a device...");
-    int c = ui_choose(title, (const char *const *)devs.v, devs.n, 0);
+    if (hid) {
+        strv devs;
+        sv_init(&devs);
+        hidraw_devices(&devs);
+        sv_push(&devs, "Type a device...");
+        int c = ui_choose(title, (const char *const *)devs.v, devs.n, 0);
+        char *value = NULL;
+        if (c >= 0 && c < devs.n - 1) value = xstrdup(devs.v[c]);
+        else if (c == devs.n - 1) value = ui_prompt(title, cfg_str(&ZL.cfg, key, ""), 0);
+        sv_free(&devs);
+        if (value && *value) {
+            cfg_set_str(&ZL.cfg, key, str_trim(value));
+            changed();
+        }
+        free(value);
+        return;
+    }
+    /* Serial: by-id names, so the choice survives ttyUSB renumbering. */
+    dev_opt_t o[DEV_MAX];
+    int n = dev_serial_list(dev_root(), auto_desc, o, DEV_MAX - 1);
+    char *labels[DEV_MAX + 1];
+    int cur = 0;
+    for (int i = 0; i < n; i++) {
+        labels[i] = xasprintf("%-13s %s", o[i].label, o[i].desc);
+        if (!strcmp(o[i].value, cfg_str(&ZL.cfg, key, ""))) cur = i;
+    }
+    labels[n] = xstrdup("Type a device...");
+    int c = ui_choose(title, (const char *const *)labels, n + 1, cur);
+    for (int i = 0; i <= n; i++) free(labels[i]);
     char *value = NULL;
-    if (c >= 0 && c < devs.n - 1) value = xstrdup(devs.v[c]);
-    else if (c == devs.n - 1) value = ui_prompt(title, cfg_str(&ZL.cfg, key, ""), 0);
-    sv_free(&devs);
+    if (c >= 0 && c < n) value = xstrdup(o[c].value);
+    else if (c == n) value = ui_prompt(title, cfg_str(&ZL.cfg, key, ""), 0);
     if (value && *value) {
         cfg_set_str(&ZL.cfg, key, str_trim(value));
         changed();
@@ -463,24 +558,110 @@ static void pick_device(const char *key, const char *title, int hid)
     free(value);
 }
 
-static void e_pttdev(screen_t *s) { (void)s; pick_device("ptt.device", "PTT device", ptt_in("cm108", NULL, NULL)); }
-static void e_rigdev(screen_t *s) { (void)s; pick_device("rig.device", "Rig CAT port", 0); }
+static void e_pttdev(screen_t *s) { (void)s; pick_device("ptt.device", "PTT device", ptt_in("cm108", NULL, NULL), NULL); }
+static void e_rigdev(screen_t *s)
+{
+    (void)s;
+    const radio_t *r = cfg_radio(&ZL.cfg);
+    char d[96];
+    snprintf(d, sizeof d, "%s's port, found when rigctld starts", r ? r->name : "the radio");
+    pick_device("rig.device", "Rig CAT port", 0, d);
+}
 static void e_cm108(screen_t *s) { (void)s; edit_int("ptt.cm108_gpio", "CM108 GPIO pin (1-4)", 1, 4); }
 static void e_gpio(screen_t *s) { (void)s; edit_int("ptt.gpio_pin", "BCM GPIO pin", 0, 53); }
 static void e_rigmodel(screen_t *s) { (void)s; edit_int("rig.model", "Hamlib model (rigctl -l)", 1, 999999); }
-static void e_rigbaud(screen_t *s) { (void)s; edit_int("rig.baud", "Baud (0 = default)", 0, 1000000); }
+static void e_rigbaud(screen_t *s)
+{
+    (void)s;
+    static const long rates[] = {0, 4800, 9600, 19200, 38400, 57600, 115200};
+    const char *labels[8];
+    char first[48];
+    int d = rig_baud(&ZL.cfg);
+    if (cfg_int(&ZL.cfg, "rig.baud", 0) == 0 && d) snprintf(first, sizeof first, "auto (%d, the radio's default)", d);
+    else snprintf(first, sizeof first, "auto (the radio's default)");
+    labels[0] = first;
+    static const char *const names[] = {"4800", "9600", "19200", "38400", "57600", "115200"};
+    int cur = 0;
+    for (int i = 1; i < 7; i++) {
+        labels[i] = names[i - 1];
+        if (cfg_int(&ZL.cfg, "rig.baud", 0) == rates[i]) cur = i;
+    }
+    labels[7] = "Type a rate...";
+    int c = ui_choose("CAT baud (as set in the radio)", labels, 8, cur);
+    if (c < 0) return;
+    if (c == 7) {
+        edit_int("rig.baud", "CAT baud (0 = auto)", 0, 1000000);
+        return;
+    }
+    cfg_set_int(&ZL.cfg, "rig.baud", rates[c]);
+    changed();
+}
 
+/* Pick the radio: a profile sets the Hamlib model, CAT baud, PTT over CAT
+ * and automatic CAT port / sound card. */
 static void e_rig(screen_t *s)
 {
     (void)s;
-    int on = !cfg_bool(&ZL.cfg, "rig.enabled");
-    cfg_set_bool(&ZL.cfg, "rig.enabled", on);
-    if (!on && ptt_in("rigctld", NULL, NULL)) {
-        cfg_set_str(&ZL.cfg, "ptt.method", "vox");
-        ui_message("PTT switched to VOX because rig control is off.", NULL);
+    int nr;
+    const radio_t *rs = radio_list(&nr);
+    char *labels[40];
+    int cur = 0, n = 0;
+    labels[n++] = xstrdup("None: tune the radio by hand");
+    for (int i = 0; i < nr; i++) {
+        labels[n++] = xasprintf("%-24s %g W", rs[i].name, (double)rs[i].max_watts);
+        if (cfg_radio(&ZL.cfg) == &rs[i]) cur = n - 1;
     }
+    labels[n++] = xstrdup("Other radio: Hamlib model number");
+    if (cfg_bool(&ZL.cfg, "rig.enabled") && !cfg_radio(&ZL.cfg)) cur = n - 1;
+    int c = ui_choose("Radio (CAT control)", (const char *const *)labels, n, cur);
+    for (int i = 0; i < n; i++) free(labels[i]);
+    if (c < 0) return;
+    if (c == 0) {
+        cfg_set_bool(&ZL.cfg, "rig.enabled", 0);
+        cfg_set_str(&ZL.cfg, "rig.radio", "");
+        if (ptt_in("rigctld", NULL, NULL)) {
+            cfg_set_str(&ZL.cfg, "ptt.method", "vox");
+            ui_message("PTT switched to VOX because rig control is off.", NULL);
+        }
+        changed();
+        return;
+    }
+    char tmp[128];
+    for (int i = 0; i < SVC_COUNT; i++)
+        if (svc_pid(i)) svc_stop(i, tmp, sizeof tmp); /* they would hold the old settings */
+    if (c == n - 1) {
+        cfg_set_bool(&ZL.cfg, "rig.enabled", 1);
+        cfg_set_str(&ZL.cfg, "rig.radio", "");
+        edit_int("rig.model", "Hamlib model (rigctl -l)", 1, 999999);
+        changed();
+        return;
+    }
+    const radio_t *r = &rs[c - 1];
+    cfg_set_bool(&ZL.cfg, "rig.enabled", 1);
+    cfg_set_str(&ZL.cfg, "rig.radio", r->id);
+    cfg_set_int(&ZL.cfg, "rig.model", r->model);
+    cfg_set_int(&ZL.cfg, "rig.baud", 0);
+    cfg_set_str(&ZL.cfg, "rig.device", "auto");
+    cfg_set_str(&ZL.cfg, "ptt.method", "rigctld");
+    cfg_set_str(&ZL.cfg, "audio.capture", "auto");
+    cfg_set_str(&ZL.cfg, "audio.playback", "auto");
+    zl_save();
+    char *m = xasprintf("%s\n\nZeroLink set: Hamlib model %d, CAT %d baud, PTT over CAT, CAT port and sound card on "
+                        "auto, and %s mode before HF connects.\n\nModems -> Rig control -> Test radio checks it.",
+                        r->notes, r->model, r->baud, strcmp(r->data_mode, "USB") ? "USB-D (data)" : "USB");
+    ui_message(m, r->name);
+    free(m);
     changed();
 }
+
+static void e_datamode(screen_t *s)
+{
+    (void)s;
+    cfg_set_bool(&ZL.cfg, "rig.data_mode", !cfg_bool(&ZL.cfg, "rig.data_mode"));
+    changed();
+}
+
+static void e_scan(screen_t *s) { (void)s; ui_push(audiodevs_new()); }
 
 static void e_ardbw(screen_t *s) { (void)s; static const long o[] = {200, 500, 1000, 2000}; pick_int("ardop.bandwidth", "ARDOP bandwidth", o, 4); }
 static void e_merbw(screen_t *s) { (void)s; static const long o[] = {500, 2300}; pick_int("mercury.bandwidth", "Mercury bandwidth", o, 2); }
@@ -548,14 +729,16 @@ static const field_t SETTINGS_FIELDS[] = {
     {"Password", v_pw, e_pw, NULL},
     {"Audio in", v_in, e_in, NULL},
     {"Audio out", v_out, e_out, NULL},
+    {"Audio scan", v_scan, e_scan, NULL},
     {"PTT", v_ptt, e_ptt, NULL},
     {"PTT dev", v_pttdev, e_pttdev, vis_ptt_dev},
     {"CM108 GPIO", v_cm108, e_cm108, vis_cm108},
     {"GPIO pin", v_gpio, e_gpio, vis_gpio},
-    {"Rig ctl", v_rig, e_rig, NULL},
-    {"Rig model", v_rigmodel, e_rigmodel, vis_rig},
-    {"Rig port", v_rigdev, e_rigdev, vis_rig},
-    {"Rig baud", v_rigbaud, e_rigbaud, vis_rig},
+    {"Radio", v_rig, e_rig, NULL},
+    {"Hamlib model", v_rigmodel, e_rigmodel, vis_custom_rig},
+    {"CAT port", v_rigdev, e_rigdev, vis_rig},
+    {"CAT baud", v_rigbaud, e_rigbaud, vis_rig},
+    {"Data mode", v_datamode, e_datamode, vis_rig},
     {"ARDOP bw", v_ardbw, e_ardbw, NULL},
     {"Mercury bw", v_merbw, e_merbw, NULL},
     {"AX.25 baud", v_ax25, e_ax25, NULL},
@@ -588,6 +771,132 @@ screen_t *settings_new(void)
     x->s.draw = settings_draw;
     x->s.key = settings_key;
     x->s.destroy = plain_free;
+    return &x->s;
+}
+
+/* ---- audio devices: scan with filters ------------------------------ */
+
+typedef struct {
+    screen_t s;
+    listpos_t p;
+    dev_opt_t o[2 * DEV_MAX];
+    int capture[2 * DEV_MAX];
+    int n;
+} audiodevs_t;
+
+static const struct {
+    int key;
+    unsigned bit;
+    const char *name;
+} SCAN_KEYS[] = {{'u', SCAN_USB, "USB"}, {'b', SCAN_BUILTIN, "built-in"}, {'h', SCAN_HDMI, "HDMI"}, {'s', SCAN_SOFT, "software"}};
+
+static void audiodevs_scan(audiodevs_t *x)
+{
+    unsigned scan = dev_scan_parse(cfg_str(&ZL.cfg, "audio.scan", "usb"));
+    int ni = dev_audio_list(dev_root(), 1, scan, NULL, x->o, DEV_MAX);
+    int no = dev_audio_list(dev_root(), 0, scan, NULL, x->o + ni, DEV_MAX);
+    for (int i = 0; i < ni + no; i++) x->capture[i] = i < ni;
+    x->n = ni + no;
+}
+
+static void audiodevs_draw(screen_t *s, WINDOW *w, int h, int wd)
+{
+    audiodevs_t *x = (audiodevs_t *)s;
+    unsigned scan = dev_scan_parse(cfg_str(&ZL.cfg, "audio.scan", "usb"));
+    char line[160] = "";
+    for (size_t i = 0; i < sizeof SCAN_KEYS / sizeof *SCAN_KEYS; i++) {
+        size_t L = strlen(line);
+        snprintf(line + L, sizeof line - L, "%s%c[%c]%s", i ? " " : "", SCAN_KEYS[i].key,
+                 scan & SCAN_KEYS[i].bit ? 'x' : ' ', SCAN_KEYS[i].name);
+    }
+    put(w, 0, 0, line, A(C_ACCENT, 0), wd);
+    if (!x->n) {
+        put(w, 2, 0, "No sound devices of these kinds.", A_NORMAL, wd);
+        put(w, 3, 0, "Plug in the radio, or turn on more kinds (u/b/h/s).", A(C_DIM, 0), wd);
+        return;
+    }
+    int rows = h - 1;
+    list_fix(&x->p, x->n, rows);
+    const char *in = cfg_str(&ZL.cfg, "audio.capture", ""), *out = cfg_str(&ZL.cfg, "audio.playback", "");
+    char inr[128] = "", outr[128] = "";
+    if (audio_device(&ZL.cfg, 1, inr, sizeof inr) < 0) inr[0] = 0;
+    if (audio_device(&ZL.cfg, 0, outr, sizeof outr) < 0) outr[0] = 0;
+    for (int r = 0; r < rows && x->p.top + r < x->n; r++) {
+        int i = x->p.top + r;
+        const dev_opt_t *d = &x->o[i];
+        int cap = x->capture[i];
+        const char *cfgv = cap ? in : out, *res = cap ? inr : outr;
+        const char *right = "";
+        if (!strcmp(cfgv, d->value)) right = cap ? "Audio in" : "Audio out";
+        else if (!strcmp(res, d->value)) right = cap ? "in (auto)" : "out (auto)";
+        char label[200];
+        if (ui_large()) snprintf(label, sizeof label, "%-22s %s", d->label, d->desc);
+        else snprintf(label, sizeof label, "%s", d->label);
+        draw_row(w, 1 + r, 0, wd, label, right, A(C_OK, A_BOLD), i == x->p.sel);
+    }
+}
+
+static int audiodevs_key(screen_t *s, int k)
+{
+    audiodevs_t *x = (audiodevs_t *)s;
+    for (size_t i = 0; i < sizeof SCAN_KEYS / sizeof *SCAN_KEYS; i++)
+        if (k == SCAN_KEYS[i].key) {
+            unsigned scan = dev_scan_parse(cfg_str(&ZL.cfg, "audio.scan", "usb")) ^ SCAN_KEYS[i].bit;
+            char f[64] = "";
+            dev_scan_format(scan, f, sizeof f);
+            cfg_set_str(&ZL.cfg, "audio.scan", scan ? f : "usb");
+            zl_save();
+            audiodevs_scan(x);
+            if (!scan) ui_notify("At least one kind: back to USB");
+            return 1;
+        }
+    if (k == 'r') {
+        audiodevs_scan(x);
+        ui_notify("Found %d sound device%s", x->n, x->n == 1 ? "" : "s");
+        return 1;
+    }
+    if (k == 'a') {
+        cfg_set_str(&ZL.cfg, "audio.capture", "auto");
+        cfg_set_str(&ZL.cfg, "audio.playback", "auto");
+        changed();
+        return 1;
+    }
+    if (list_nav(&x->p, x->n, k, 5)) return 1;
+    if (key_enter(k) && x->n) {
+        const dev_opt_t *d = &x->o[x->p.sel];
+        int cap = x->capture[x->p.sel];
+        char card[48], other[128] = "";
+        dev_audio_card(d->value, card, sizeof card);
+        if (card[0]) {
+            snprintf(other, sizeof other, "plughw:CARD=%s,DEV=0", card);
+            if (!dev_audio_present(dev_root(), other, !cap)) other[0] = 0;
+        }
+        const char *opts[3];
+        int n = 0;
+        opts[n++] = cap ? "Use for Audio in" : "Use for Audio out";
+        if (other[0]) opts[n++] = "Use for Audio in and out";
+        opts[n++] = "Cancel";
+        int c = ui_choose(d->label, opts, n, 0);
+        if (c < 0 || !strcmp(opts[c], "Cancel")) return 1;
+        cfg_set_str(&ZL.cfg, cap ? "audio.capture" : "audio.playback", d->value);
+        if (!strcmp(opts[c], "Use for Audio in and out")) cfg_set_str(&ZL.cfg, cap ? "audio.playback" : "audio.capture", other);
+        changed();
+        return 1;
+    }
+    return 0;
+}
+
+static void audiodevs_show(screen_t *s) { audiodevs_scan((audiodevs_t *)s); }
+
+screen_t *audiodevs_new(void)
+{
+    audiodevs_t *x = xcalloc(1, sizeof *x);
+    screen_init(&x->s, "Audio devices", "Enter:use u/b/h/s:scan r:rescan a:auto");
+    x->s.draw = audiodevs_draw;
+    x->s.key = audiodevs_key;
+    x->s.show = audiodevs_show;
+    x->s.destroy = plain_free;
+    audiodevs_scan(x);
     return &x->s;
 }
 

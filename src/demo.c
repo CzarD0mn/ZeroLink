@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "util.h"
 
@@ -28,6 +29,48 @@ char *make_b2f(const char *mid, const char *from, const char *to, const char *su
     sb_free(&crlf);
     if (len) *len = b.len;
     return sb_steal(&b);
+}
+
+/* Sample hardware for the device pickers: a QMX and a Digirig on a
+ * CardputerZero (ZEROLINK_DEVROOT; the real devices are not used). */
+static void demo_devices(const char *root)
+{
+    if (getenv("ZEROLINK_DEVROOT")) return; /* the caller brought its own */
+    char d[ZL_PATH], f[ZL_PATH + 128];
+    snprintf(d, sizeof d, "%s/devices", root);
+    snprintf(f, sizeof f, "%s/dev/serial/by-id", d);
+    mkdirs(f, 0755);
+    snprintf(f, sizeof f, "%s/proc/asound", d);
+    mkdirs(f, 0755);
+    static const char *const ttys[] = {"ttyUSB0", "ttyACM0", "ttyACM1"};
+    for (size_t i = 0; i < 3; i++) {
+        snprintf(f, sizeof f, "%s/dev/%s", d, ttys[i]);
+        write_file(f, "", 0, 0644);
+    }
+    snprintf(f, sizeof f, "%s/dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_d1g1-if00-port0", d);
+    if (symlink("../../ttyUSB0", f)) {}
+    snprintf(f, sizeof f, "%s/dev/serial/by-id/usb-QRP_Labs_QMX_Transceiver_0001-if00", d);
+    if (symlink("../../ttyACM0", f)) {}
+    static const char cards[] =
+        " 0 [ES8388Audio    ]: simple-card - ES8388-Audio\n                      ES8388-Audio\n"
+        " 1 [vc4hdmi        ]: vc4-hdmi - vc4-hdmi\n                      vc4-hdmi\n"
+        " 2 [QMX            ]: USB-Audio - QMX Transceiver\n                      QRP Labs QMX Transceiver at usb-1.2, high speed\n"
+        " 3 [Device         ]: USB-Audio - USB Audio Device\n                      C-Media Electronics Inc. USB Audio Device at usb-1.3, full speed\n";
+    static const char pcm[] =
+        "00-00: ES8388 HiFi es8388-hifi-0 : ES8388 HiFi es8388-hifi-0 : playback 1 : capture 1\n"
+        "01-00: MAI PCM i2s-hifi-0 : MAI PCM i2s-hifi-0 : playback 1\n"
+        "02-00: USB Audio : USB Audio : playback 1 : capture 1\n"
+        "03-00: USB Audio : USB Audio : playback 1 : capture 1\n";
+    static const char soft[] = "default\n    Default ALSA device\npipewire\n    PipeWire Sound Server\n";
+    snprintf(f, sizeof f, "%s/proc/asound/cards", d);
+    write_file(f, cards, sizeof cards - 1, 0644);
+    snprintf(f, sizeof f, "%s/proc/asound/pcm", d);
+    write_file(f, pcm, sizeof pcm - 1, 0644);
+    snprintf(f, sizeof f, "%s/alsa-L-capture.txt", d);
+    write_file(f, soft, sizeof soft - 1, 0644);
+    snprintf(f, sizeof f, "%s/alsa-L-playback.txt", d);
+    write_file(f, soft, sizeof soft - 1, 0644);
+    setenv("ZEROLINK_DEVROOT", d, 1);
 }
 
 static const struct {
@@ -69,6 +112,7 @@ const char *demo_setup(void)
         write_file(buf, msg, len, 0644);
         free(msg);
     }
+    demo_devices(root);
     snprintf(buf, sizeof buf, "%s/config/zerolink/config.json", root);
     mkdirs_for(buf, 0755);
     const char *cfg = "{\"station\": {\"callsign\": \"K1ABC\", \"locator\": \"FN31pr\"}}\n";

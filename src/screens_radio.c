@@ -7,6 +7,7 @@
 #include "paths.h"
 #include "pat.h"
 #include "proc.h"
+#include "devices.h"
 #include "zl.h"
 
 /* ---- connect ------------------------------------------------------- */
@@ -331,6 +332,13 @@ static void session_start(session_t *x)
             sv_push(&x->pre, "Modem ready.");
             zl_refresh();
         }
+        /* HF: the radio in its data mode (USB-D, or USB at the widest filter). */
+        if (x->service == SVC_ARDOP || x->service == SVC_MERCURY) {
+            char m[200];
+            int rc = rig_prepare_data_mode(&ZL.cfg, m, sizeof m);
+            if (rc == 0) sv_pushf(&x->pre, "Radio: %s", m);
+            else if (rc < 0) sv_pushf(&x->pre, "Radio: could not set the mode (%s). Check it is USB-D/USB.", m);
+        }
     }
     sv_pushf(&x->pre, "$ pat connect %s", x->url);
     strv argv;
@@ -516,9 +524,22 @@ static void modems_draw(screen_t *s, WINDOW *w, int h, int wd)
         put(w, y++, 0, "Only one sound-card modem runs at a time; starting one stops the others.",
             A(C_DIM, 0), wd);
         char line[160];
-        snprintf(line, sizeof line, "Audio: %s / %s   PTT: %s", cfg_str(&ZL.cfg, "audio.capture", ""),
-                 cfg_str(&ZL.cfg, "audio.playback", ""), cfg_str(&ZL.cfg, "ptt.method", ""));
+        char in[128], out[128], si[64], so[64];
+        audio_device(&ZL.cfg, 1, in, sizeof in);
+        audio_device(&ZL.cfg, 0, out, sizeof out);
+        dev_short_name(dev_root(), in, si, sizeof si);
+        dev_short_name(dev_root(), out, so, sizeof so);
+        snprintf(line, sizeof line, "Audio: %s / %s   PTT: %s", si, so, cfg_str(&ZL.cfg, "ptt.method", ""));
         put(w, y++, 0, line, A_NORMAL, wd);
+        const radio_t *r = cfg_radio(&ZL.cfg);
+        if (cfg_bool(&ZL.cfg, "rig.enabled")) {
+            char port[160], sp[64];
+            rig_port(&ZL.cfg, port, sizeof port);
+            dev_short_name(dev_root(), port, sp, sizeof sp);
+            if (cfg_int(&ZL.cfg, "rig.model", 1) == 1) scopy(sp, sizeof sp, "no port (dummy radio)");
+            snprintf(line, sizeof line, "Radio: %s, Hamlib %ld on %s", r ? r->name : "custom", cfg_int(&ZL.cfg, "rig.model", 1), sp);
+            put(w, y++, 0, line, A_NORMAL, wd);
+        }
     }
 }
 
@@ -537,8 +558,13 @@ static void modem_actions(int i)
     int running = svc_pid(i) != 0;
     const char *on[] = {"Stop", "Restart", "View log", "Show command"};
     const char *off[] = {"Start", "View log", "Show command"};
-    const char *const *opts = running ? on : off;
-    int n = running ? 4 : 3;
+    const char *rig[] = {"Test radio", "Set data mode now", running ? "Stop" : "Start", "View log", "Show command"};
+    const char *const *opts = i == SVC_RIG ? rig : running ? on : off;
+    int n = i == SVC_RIG ? 5 : running ? 4 : 3;
+    if (i == SVC_RIG && !cfg_bool(&ZL.cfg, "rig.enabled")) {
+        ui_message("No radio is set up for CAT control. Pick one in Settings -> Radio.", "Rig control");
+        return;
+    }
     int c = ui_choose(sp->title, opts, n, 0);
     if (c < 0) return;
     const char *choice = opts[c];
@@ -556,6 +582,21 @@ static void modem_actions(int i)
             ui_push(logview_new(i));
         } else {
             ui_notify("%s", msg);
+        }
+    } else if (!strcmp(choice, "Test radio")) {
+        char out[300];
+        ui_notify("Asking the radio...");
+        ui_redraw();
+        int rc = rig_report(&ZL.cfg, out, sizeof out);
+        ui_message(out, rc == 0 ? "Radio answered" : "No answer");
+    } else if (!strcmp(choice, "Set data mode now")) {
+        char out[200], msg2[256];
+        if (!svc_pid(SVC_RIG) && svc_start(&ZL.cfg, SVC_RIG, msg2, sizeof msg2) < 0) {
+            ui_message(msg2, "No answer");
+        } else {
+            int rc = rig_prepare_data_mode(&ZL.cfg, out, sizeof out);
+            if (rc == 1) ui_message("Settings -> Data mode is off: ZeroLink leaves the radio's mode alone.", NULL);
+            else ui_message(out, rc == 0 ? "Radio mode set" : "Could not set the mode");
         }
     } else if (!strcmp(choice, "View log")) {
         ui_push(logview_new(i));

@@ -23,9 +23,10 @@ const char *const PTT_HELP[PTT_COUNT] = {
 static const char DEFAULTS[] =
     "{"
     "\"station\": {\"callsign\": \"\", \"locator\": \"\"},"
-    "\"audio\": {\"capture\": \"plughw:1,0\", \"playback\": \"plughw:1,0\"},"
+    "\"audio\": {\"capture\": \"auto\", \"playback\": \"auto\", \"scan\": \"usb\"},"
     "\"ptt\": {\"method\": \"vox\", \"device\": \"/dev/ttyUSB0\", \"gpio_pin\": 17, \"cm108_gpio\": 3},"
-    "\"rig\": {\"enabled\": false, \"model\": 1, \"device\": \"/dev/ttyUSB0\", \"baud\": 0, \"port\": 4532},"
+    "\"rig\": {\"enabled\": false, \"radio\": \"\", \"model\": 1, \"device\": \"auto\", \"baud\": 0, \"port\": 4532,"
+    "        \"data_mode\": true},"
     "\"ardop\": {\"port\": 8515, \"bandwidth\": 500, \"extra_args\": \"\"},"
     "\"mercury\": {\"port\": 8300, \"broadcast_port\": 8100, \"bandwidth\": 2300, \"extra_args\": \"\"},"
     "\"ax25\": {\"modem\": 1200, \"agw_port\": 8000, \"kiss_port\": 8001, \"extra_args\": \"\"},"
@@ -222,5 +223,11 @@ int cfg_problems(const config_t *c, strv *out)
     if (!known) sv_pushf(out, "Unknown PTT method '%s'", m);
     if (strcmp(m, "rigctld") == 0 && !cfg_bool(c, "rig.enabled"))
         sv_push(out, "PTT is rigctld but rig control is off");
+    /* Two programs on one serial port: the modem's RTS/DTR line and rigctld's CAT. */
+    const char *pd = cfg_str(c, "ptt.device", ""), *rd = cfg_str(c, "rig.device", "auto");
+    if (cfg_bool(c, "rig.enabled") && (!strcmp(m, "rts") || !strcmp(m, "dtr")) && *pd && !strcmp(pd, rd))
+        sv_pushf(out, "PTT %s and rig CAT share %s: set PTT to rigctld", m, pd);
+    if (cfg_bool(c, "rig.enabled") && cfg_int(c, "rig.model", 1) == 1 && *cfg_str(c, "rig.radio", ""))
+        sv_push(out, "Radio chosen but the Hamlib model is 1 (dummy)");
     return out->n - before;
 }

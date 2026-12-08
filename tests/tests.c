@@ -25,6 +25,9 @@
 #include "../src/fbterm.h"
 #include "../src/font.h"
 #include "../src/kbd.h"
+#include "../src/devices.h"
+#include "../src/radios.h"
+#include "../src/rigctl.h"
 #include "../src/mailbox.h"
 #include "../src/modems.h"
 #include "../src/pat.h"
@@ -53,7 +56,11 @@ static const char *current;
                     __LINE__, current, #a, b_ ? b_ : "(null)", a_ ? a_ : "(null)");  \
         }                                                                            \
     } while (0)
-#define CONTAINS(hay, needle) CHECK((hay) && strstr((hay), (needle)))
+#define CONTAINS(hay, needle)                                                        \
+    do {                                                                             \
+        const char *hay_ = (hay);                                                    \
+        CHECK(hay_ && strstr(hay_, (needle)));                                       \
+    } while (0)
 
 static char sandbox[ZL_PATH];
 static int process_alive(int pid);
@@ -79,6 +86,8 @@ static void test_cfg(config_t *c, const char *ptt)
     cfg_init_defaults(c);
     cfg_set_str(c, "station.callsign", "K1ABC");
     cfg_set_str(c, "ptt.method", ptt);
+    cfg_set_str(c, "audio.capture", "plughw:1,0");
+    cfg_set_str(c, "audio.playback", "plughw:1,0");
 }
 
 static int free_port(void)
@@ -479,7 +488,7 @@ static void test_argv(void)
 
     build_argv(SVC_RIG, &c, "rigctld", &a);
     char *j = sv_join(&a, " ");
-    CHECK_STR(j, "rigctld -m 1 -t 4532");
+    CHECK_STR(j, "rigctld -m 1 -t 4532 -T 127.0.0.1"); /* dummy rig: no port */
     free(j);
     sv_clear(&a);
     cfg_set_int(&c, "rig.model", 3073);
@@ -735,19 +744,290 @@ static void test_fbfile(void)
     unsetenv("ZEROLINK_FB_FILE");
 }
 
+/* ---- radios, devices, rigctld ----------------------------------------- */
+
+static char devroot[ZL_PATH];
+
+static void put_text(const char *rel, const char *text)
+{
+    char p[ZL_PATH];
+    path_join(p, sizeof p, devroot, rel);
+    write_file(p, text, strlen(text), 0644);
+}
+
+static void dev_link(const char *name, const char *target)
+{
+    char p[ZL_PATH];
+    snprintf(p, sizeof p, "%s/dev/serial/by-id/%s", devroot, name);
+    if (symlink(target, p)) perror("symlink");
+}
+
+/* A CardputerZero with a QMX and a Digirig plugged in (QSO-Zero's fixture),
+ * plus what `arecord -L` says on a PipeWire system. */
+static void make_devroot(void)
+{
+    path_join(devroot, sizeof devroot, sandbox, "devroot");
+    char p[ZL_PATH];
+    snprintf(p, sizeof p, "%s/dev/serial/by-id", devroot);
+    mkdirs(p, 0755);
+    snprintf(p, sizeof p, "%s/proc/asound", devroot);
+    mkdirs(p, 0755);
+    put_text("dev/ttyUSB0", "");
+    put_text("dev/ttyACM0", "");
+    put_text("dev/ttyACM1", "");
+    put_text("dev/serial0", "");
+    dev_link("usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_a1b2-if00-port0", "../../ttyUSB0");
+    dev_link("usb-QRP_Labs_QMX_Transceiver_0001-if00", "../../ttyACM0");
+    put_text("proc/asound/cards",
+             " 0 [ES8388Audio    ]: simple-card - ES8388-Audio\n                      ES8388-Audio\n"
+             " 1 [vc4hdmi        ]: vc4-hdmi - vc4-hdmi\n                      vc4-hdmi\n"
+             " 2 [QMX            ]: USB-Audio - QMX Transceiver\n                      QRP Labs QMX Transceiver at usb-3f980000.usb-1.2, high speed\n"
+             " 3 [Device         ]: USB-Audio - USB Audio Device\n                      C-Media Electronics Inc. USB Audio Device at usb-3f980000.usb-1.3, full speed\n");
+    put_text("proc/asound/pcm",
+             "00-00: ES8388 HiFi es8388-hifi-0 : ES8388 HiFi es8388-hifi-0 : playback 1 : capture 1\n"
+             "01-00: MAI PCM i2s-hifi-0 : MAI PCM i2s-hifi-0 : playback 1\n"
+             "02-00: USB Audio : USB Audio : playback 1 : capture 1\n"
+             "03-00: USB Audio : USB Audio : playback 1 : capture 1\n");
+    put_text("alsa-L-capture.txt", "null\n    Discard all samples\npipewire\n    PipeWire Sound Server\n"
+                                   "default\n    Default ALSA Output (currently PipeWire Media Server)\n"
+                                   "hw:CARD=QMX,DEV=0\n    QMX Transceiver, USB Audio\n");
+    setenv("ZEROLINK_DEVROOT", devroot, 1);
+}
+
+static int find_label(const dev_opt_t *o, int n, const char *label)
+{
+    for (int i = 0; i < n; i++)
+        if (!strcmp(o[i].label, label)) return i;
+    return -1;
+}
+
+static void test_radios(void)
+{
+    current = "radios";
+    int n;
+    const radio_t *r = radio_list(&n);
+    CHECK(n >= 8);
+    for (int i = 0; i < n; i++) {
+        CHECK(r[i].model > 1000 && r[i].baud > 0 && r[i].notes && *r[i].notes);
+        /* the data-mode rule: PKTUSB, or USB for a radio that needs it */
+        CHECK(!strcmp(r[i].data_mode, "PKTUSB") || !strcmp(r[i].data_mode, "USB"));
+        CHECK(radio_find(r[i].id) == &r[i]);
+    }
+    const radio_t *q = radio_find("qmx");
+    CHECK(q && q->model == 2057 && q->fallback == 2028 && !strcmp(q->data_mode, "USB") && q->passband == 3200);
+    CHECK(radio_find("ic705") && radio_find("ic705")->model == 3085);
+    CHECK(radio_find("nope") == NULL && radio_find("") == NULL);
+}
+
+static void test_devices(void)
+{
+    current = "devices";
+    dev_opt_t o[DEV_MAX];
+    int n = dev_serial_list(devroot, "pick for me", o, DEV_MAX);
+    CHECK(n == 4); /* auto, ttyACM0 (QMX), ttyACM1, ttyUSB0 (Digirig); not serial0 */
+    CHECK(!strcmp(o[0].value, "auto") && o[0].kind == DEVK_AUTO);
+    int q = find_label(o, n, "/dev/ttyACM0"), u = find_label(o, n, "/dev/ttyUSB0");
+    CHECK(q > 0 && starts_with(o[q].value, "/dev/serial/by-id/usb-QRP_Labs") && strstr(o[q].desc, "QRP Labs QMX"));
+    CHECK(u > 0 && !strcmp(o[u].desc, "Silicon Labs CP2102N USB to UART Bridge Controller a1b2"));
+    CHECK(find_label(o, n, "/dev/serial0") < 0);
+
+    char out[160];
+    CHECK(dev_serial_auto(devroot, radio_find("qmx")->serial_hint, "/dev/ttyACM0", out, sizeof out) == 0);
+    CHECK(strstr(out, "QMX") != NULL);
+    CHECK(dev_serial_auto(devroot, radio_find("g90")->serial_hint, "/dev/ttyUSB0", out, sizeof out) == 0);
+    CHECK(strstr(out, "CP2102N") != NULL);
+    CHECK(dev_serial_auto(devroot, NULL, "/dev/ttyUSB0", out, sizeof out) == 0 && !strcmp(out, "/dev/ttyUSB0"));
+    char sn[64];
+    dev_short_name(devroot, out, sn, sizeof sn);
+    CHECK_STR(sn, "ttyUSB0");
+
+    /* Audio scan: only what the filter asks for. */
+    n = dev_audio_list(devroot, 1, SCAN_USB, "best USB card", o, DEV_MAX);
+    CHECK(n == 3 && o[0].kind == DEVK_AUTO); /* auto, Device, QMX */
+    CHECK(find_label(o, n, "QMX (input)") > 0 && find_label(o, n, "Device (input)") > 0);
+    q = find_label(o, n, "QMX (input)");
+    CHECK(q > 0 && !strcmp(o[q].value, "plughw:CARD=QMX,DEV=0") && strstr(o[q].desc, "USB in: QRP Labs QMX"));
+    u = find_label(o, n, "Device (input)");
+    CHECK(u > 0 && strstr(o[u].desc, "C-Media USB Audio Device")); /* "Electronics Inc." trimmed */
+    n = dev_audio_list(devroot, 1, SCAN_USB | SCAN_BUILTIN, NULL, o, DEV_MAX);
+    CHECK(n == 3 && o[n - 1].kind == DEVK_BUILTIN && !strcmp(o[n - 1].label, "ES8388Audio (input)"));
+    n = dev_audio_list(devroot, 1, SCAN_HDMI, NULL, o, DEV_MAX);
+    CHECK(n == 0); /* HDMI has no input */
+    n = dev_audio_list(devroot, 0, SCAN_HDMI, NULL, o, DEV_MAX);
+    CHECK(n == 1 && o[0].kind == DEVK_HDMI && !strcmp(o[0].value, "plughw:CARD=vc4hdmi,DEV=0"));
+    n = dev_audio_list(devroot, 1, SCAN_SOFT, NULL, o, DEV_MAX);
+    CHECK(n == 2 && find_label(o, n, "pipewire (input)") >= 0 && find_label(o, n, "default (input)") >= 0);
+    CHECK(find_label(o, n, "null (input)") < 0);
+    n = dev_audio_list(devroot, 1, 0, NULL, o, DEV_MAX);
+    CHECK(n == 0);
+
+    /* Automatic choice: the radio's codec, the output on the same card. */
+    CHECK(dev_audio_auto(devroot, radio_find("qmx")->audio_hint, 1, NULL, out, sizeof out) == 0);
+    CHECK_STR(out, "plughw:CARD=QMX,DEV=0");
+    CHECK(dev_audio_auto(devroot, radio_find("g90")->audio_hint, 1, NULL, out, sizeof out) == 0);
+    CHECK_STR(out, "plughw:CARD=Device,DEV=0");
+    CHECK(dev_audio_auto(devroot, NULL, 0, "QMX", out, sizeof out) == 0);
+    CHECK_STR(out, "plughw:CARD=QMX,DEV=0");
+    CHECK(dev_audio_present(devroot, "plughw:CARD=QMX,DEV=0", 1));
+    CHECK(!dev_audio_present(devroot, "plughw:CARD=IC705,DEV=0", 1));
+    CHECK(dev_audio_present(devroot, "plughw:1,0", 1)); /* can't tell: let ALSA try */
+    dev_short_name(devroot, "plughw:CARD=QMX,DEV=0", sn, sizeof sn);
+    CHECK_STR(sn, "QMX");
+
+    char f[64];
+    CHECK(dev_scan_parse("usb,hdmi") == (SCAN_USB | SCAN_HDMI));
+    CHECK(dev_scan_parse("") == SCAN_DEFAULT);
+    dev_scan_format(SCAN_USB | SCAN_SOFT, f, sizeof f);
+    CHECK_STR(f, "usb,software");
+
+    /* The modems get the radio's devices when everything is "auto". */
+    config_t c;
+    test_cfg(&c, "rigctld");
+    cfg_set_str(&c, "audio.capture", "auto");
+    cfg_set_str(&c, "audio.playback", "auto");
+    cfg_set_bool(&c, "rig.enabled", 1);
+    cfg_set_str(&c, "rig.radio", "qmx");
+    cfg_set_int(&c, "rig.model", 2057);
+    strv a;
+    sv_init(&a);
+    build_argv(SVC_ARDOP, &c, "ardopcf", &a);
+    CHECK(a.n >= 2 && !strcmp(a.v[a.n - 2], "plughw:CARD=QMX,DEV=0") && !strcmp(a.v[a.n - 1], "plughw:CARD=QMX,DEV=0"));
+    sv_clear(&a);
+    build_argv(SVC_RIG, &c, "rigctld", &a);
+    CHECK_STR(sv_after(&a, "-m"), "2057");
+    CHECK(sv_after(&a, "-r") && strstr(sv_after(&a, "-r"), "usb-QRP_Labs_QMX"));
+    CHECK_STR(sv_after(&a, "-s"), "115200");
+    CHECK_STR(sv_after(&a, "-T"), "127.0.0.1");
+    sv_free(&a);
+    char *ini = mercury_ini(&c);
+    CONTAINS(ini, "input_device = plughw:CARD=QMX,DEV=0");
+    free(ini);
+    /* Same port for RTS PTT and CAT is a problem. */
+    strv p;
+    sv_init(&p);
+    cfg_set_str(&c, "ptt.method", "rts");
+    cfg_set_str(&c, "ptt.device", "/dev/ttyUSB0");
+    cfg_set_str(&c, "rig.device", "/dev/ttyUSB0");
+    CHECK(cfg_problems(&c, &p) == 1 && strstr(p.v[0], "share"));
+    sv_free(&p);
+    cfg_free(&c);
+}
+
+/* rigctld probing with the fake: a QMX on Hamlib 4.5 (no model 2057) falls
+ * back to the TS-480 backend and remembers it; data mode falls back to USB. */
+static void test_rig(void)
+{
+    current = "rig control";
+    char cfgpath[ZL_PATH];
+    path_join(cfgpath, sizeof cfgpath, sandbox, "rigtest/config.json");
+    config_t c;
+    cfg_load(&c, cfgpath);
+    cfg_set_str(&c, "station.callsign", "K1ABC");
+    cfg_set_bool(&c, "rig.enabled", 1);
+    cfg_set_str(&c, "rig.radio", "qmx");
+    cfg_set_int(&c, "rig.model", 2057);
+    cfg_set_int(&c, "rig.port", free_port());
+    setenv("FAKE_RIG_DEAD_MODEL", "2057", 1);
+    char msg[256] = "";
+    int rc = svc_start(&c, SVC_RIG, msg, sizeof msg);
+    CHECK(rc == 0);
+    if (rc) fprintf(stderr, "  rig start: %s\n", msg);
+    CONTAINS(msg, "14.074000 MHz");
+    CHECK(cfg_int(&c, "rig.model", 0) == 2028); /* the fallback that answered */
+    config_t saved;
+    cfg_load(&saved, cfgpath);
+    CHECK(cfg_int(&saved, "rig.model", 0) == 2028);
+    cfg_free(&saved);
+
+    char out[160];
+    CHECK(rig_prepare_data_mode(&c, out, sizeof out) == 0); /* QMX: USB 3200 */
+    CHECK_STR(out, "USB 3200 Hz");
+    CHECK(rig_report(&c, out, sizeof out) == 0);
+    CONTAINS(out, "VFO 14.074000 MHz");
+    CONTAINS(out, "mode USB, 3200 Hz");
+    cfg_set_bool(&c, "rig.data_mode", 0);
+    CHECK(rig_prepare_data_mode(&c, out, sizeof out) == 1);
+    cfg_set_bool(&c, "rig.data_mode", 1);
+    svc_stop(SVC_RIG, msg, sizeof msg);
+
+    /* A radio with no data mode and a 2.7 kHz widest filter. */
+    setenv("FAKE_RIG_NO_PKT", "1", 1);
+    cfg_set_str(&c, "rig.radio", "g90");
+    cfg_set_int(&c, "rig.model", 3088);
+    CHECK(svc_start(&c, SVC_RIG, msg, sizeof msg) == 0);
+    CHECK(rig_prepare_data_mode(&c, out, sizeof out) == 0);
+    CHECK_STR(out, "USB 2700 Hz (radio has no PKTUSB)");
+    CHECK(rig_open((int)cfg_int(&c, "rig.port", 0), 1000) == 0);
+    CHECK(rig_set_freq(7101000) == 0 && rig_get_freq() == 7101000);
+    rig_close();
+    svc_stop(SVC_RIG, msg, sizeof msg);
+    unsetenv("FAKE_RIG_NO_PKT");
+
+    /* Nothing answers: a clear error, rigctld not left running. */
+    setenv("FAKE_RIG_DEAD_MODEL", "3088", 1);
+    CHECK(svc_start(&c, SVC_RIG, msg, sizeof msg) < 0);
+    CONTAINS(msg, "did not answer");
+    CHECK(svc_pid(SVC_RIG) == 0);
+    unsetenv("FAKE_RIG_DEAD_MODEL");
+    cfg_free(&c);
+}
+
+/* A fake rigctld speaking the extended response protocol ("+f" ->
+ * "get_freq:\nFrequency: 14074000\nRPRT 0\n"). FAKE_RIG_DEAD_MODEL=N:
+ * with -m N the radio "does not answer" (RPRT -5, Hamlib's timeout).
+ * FAKE_RIG_NO_PKT=1: the radio has no data mode (M PKTUSB -> RPRT -1). */
 static int fake_rigctld(int argc, char **argv)
 {
-    int port = 0;
-    for (int i = 1; i + 1 < argc; i++)
+    int port = 0, model = 0;
+    for (int i = 1; i + 1 < argc; i++) {
         if (!strcmp(argv[i], "-t")) port = atoi(argv[i + 1]);
+        if (!strcmp(argv[i], "-m")) model = atoi(argv[i + 1]);
+    }
+    const char *dead = getenv("FAKE_RIG_DEAD_MODEL");
+    int is_dead = dead && atoi(dead) == model;
+    int no_pkt = getenv("FAKE_RIG_NO_PKT") != NULL;
     int s = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port),
                             .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4)) return 1;
-    sleep(20);
-    return 0;
+    alarm(30);
+    long long freq = 14074000;
+    char mode[16] = "USB";
+    int pb = 2400;
+    for (;;) {
+        int c = accept(s, NULL, NULL);
+        if (c < 0) continue;
+        FILE *in = fdopen(c, "r");
+        char line[128], out[256];
+        while (in && fgets(line, sizeof line, in)) {
+            line[strcspn(line, "\r\n")] = 0;
+            const char *cmd = line[0] == '+' ? line + 1 : line;
+            if (is_dead) snprintf(out, sizeof out, "RPRT -5\n");
+            else if (!strcmp(cmd, "f")) snprintf(out, sizeof out, "get_freq:\nFrequency: %lld\nRPRT 0\n", freq);
+            else if (!strcmp(cmd, "m")) snprintf(out, sizeof out, "get_mode:\nMode: %s\nPassband: %d\nRPRT 0\n", mode, pb);
+            else if (!strncmp(cmd, "F ", 2)) {
+                freq = atoll(cmd + 2);
+                snprintf(out, sizeof out, "set_freq: %s\nRPRT 0\n", cmd + 2);
+            } else if (!strncmp(cmd, "M ", 2)) {
+                char m[16] = "";
+                int w = 0;
+                sscanf(cmd + 2, "%15s %d", m, &w);
+                if (no_pkt && !strncmp(m, "PKT", 3)) snprintf(out, sizeof out, "set_mode: %s\nRPRT -1\n", cmd + 2);
+                else if (w > 2700 && !strcmp(m, "USB") && no_pkt) /* this radio's widest USB filter is 2700 */
+                    snprintf(out, sizeof out, "set_mode: %s\nRPRT -1\n", cmd + 2);
+                else {
+                    snprintf(mode, sizeof mode, "%s", m);
+                    pb = w ? w : 2400;
+                    snprintf(out, sizeof out, "set_mode: %s\nRPRT 0\n", cmd + 2);
+                }
+            } else snprintf(out, sizeof out, "RPRT -4\n");
+            if (write(c, out, strlen(out)) < 0) break;
+        }
+        if (in) fclose(in);
+        else close(c);
+    }
 }
 
 /* ---- sysinfo ------------------------------------------------------- */
@@ -811,11 +1091,15 @@ int main(int argc, char **argv)
     test_argv();
     test_generated_configs();
     test_sysinfo();
+    make_devroot();
+    test_radios();
+    test_devices();
     test_keyboard();
     test_font();
     test_pick();
     test_fbfile();
     test_service(self);
+    test_rig();
 
     char *rm[] = {"rm", "-rf", sandbox, NULL};
     char *out = NULL;

@@ -83,6 +83,14 @@ void zl_sidebar(WINDOW *w, int h, int wd)
         put(w, y++, 11, svc_state_name(ZL.svc[i]), state_attr(ZL.svc[i]), wd - 12);
     }
     y++;
+    if (cfg_bool(&ZL.cfg, "rig.enabled") && y + 4 < h) {
+        const radio_t *r = cfg_radio(&ZL.cfg);
+        put(w, y++, 1, "Radio", A(C_ACCENT, A_BOLD), wd - 2);
+        if (r) snprintf(buf, sizeof buf, " %s", r->name);
+        else snprintf(buf, sizeof buf, " Hamlib %ld", cfg_int(&ZL.cfg, "rig.model", 1));
+        put(w, y++, 1, buf, A_NORMAL, wd - 2);
+        y++;
+    }
     if (y + 2 < h) {
         int H, W;
         getmaxyx(stdscr, H, W);
