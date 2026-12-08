@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Shared helpers for the ZeroLink install scripts. Source, don't run.
+
+set -euo pipefail
+
+ZL_SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../versions.env
+source "${ZEROLINK_VERSIONS_FILE:-$ZL_SCRIPTS_DIR/versions.env}"
+
+ZL_PREFIX="${ZL_PREFIX:-/usr/local}"
+ZL_BUILD_DIR="${ZL_BUILD_DIR:-/var/cache/zerolink/build}"
+
+if [[ -t 1 ]]; then
+  _b=$'\e[1m'; _g=$'\e[32m'; _y=$'\e[33m'; _r=$'\e[31m'; _n=$'\e[0m'
+else
+  _b=""; _g=""; _y=""; _r=""; _n=""
+fi
+
+say()  { printf '%s==>%s %s\n' "$_b$_g" "$_n" "$*"; }
+warn() { printf '%s!!%s  %s\n' "$_b$_y" "$_n" "$*" >&2; }
+die()  { printf '%sxx%s  %s\n' "$_b$_r" "$_n" "$*" >&2; exit 1; }
+
+# Re-run the calling script as root via sudo, keeping its arguments.
+need_root() {
+  if [[ $EUID -ne 0 ]]; then
+    command -v sudo >/dev/null || die "Run this script as root (sudo not found)."
+    exec sudo --preserve-env=ZEROLINK_VERSIONS_FILE,ZL_PREFIX,ZL_BUILD_DIR \
+      bash "$0" "$@"
+  fi
+}
+
+# The non-root user the tools are being installed for.
+target_user() {
+  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+    echo "$SUDO_USER"
+  else
+    logname 2>/dev/null || echo root
+  fi
+}
+
+# Debian architecture name: arm64, armhf or amd64.
+deb_arch() { dpkg --print-architecture; }
+
+check_os() {
+  if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    if [[ "${VERSION_CODENAME:-}" != "trixie" ]]; then
+      warn "ZeroLink targets Debian 13 (trixie); this is ${PRETTY_NAME:-unknown}. Continuing."
+    fi
+  fi
+  command -v apt-get >/dev/null || die "apt-get not found; a Debian-based OS is required."
+}
+
+_apt_updated=0
+apt_install() {
+  export DEBIAN_FRONTEND=noninteractive
+  local missing=()
+  for pkg in "$@"; do
+    dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed" \
+      || missing+=("$pkg")
+  done
+  [[ ${#missing[@]} -eq 0 ]] && return 0
+  if [[ $_apt_updated -eq 0 ]]; then
+    say "Updating package lists"
+    apt-get update -q
+    _apt_updated=1
+  fi
+  say "Installing packages: ${missing[*]}"
+  apt-get install -y -q --no-install-recommends "${missing[@]}"
+}
+
+mem_total_mb() { awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo; }
+swap_total_mb() { awk '/^SwapTotal:/ {print int($2/1024)}' /proc/meminfo; }
+
+# Parallel make jobs that will not run a 512 MB CardputerZero out of memory.
+make_jobs() {
+  local mem; mem=$(mem_total_mb)
+  local cpus; cpus=$(nproc)
+  local jobs=$(( mem / 700 ))
+  (( jobs < 1 )) && jobs=1
+  (( jobs > cpus )) && jobs=$cpus
+  echo "$jobs"
+}
+
+warn_low_memory() {
+  local mem swap; mem=$(mem_total_mb); swap=$(swap_total_mb)
+  if (( mem < 1024 && mem + swap < 1024 )); then
+    warn "Only ${mem} MB RAM and ${swap} MB swap. Large builds may fail; consider"
+    warn "enlarging swap first (e.g. CONF_SWAPSIZE=1024 in /etc/dphys-swapfile)."
+  fi
+}
+
+# Fresh shallow checkout of a tag/branch into $ZL_BUILD_DIR/<name>.
+git_checkout() {
+  local repo="$1" ref="$2" name="$3"
+  local dir="$ZL_BUILD_DIR/$name"
+  mkdir -p "$ZL_BUILD_DIR"
+  rm -rf "$dir"
+  say "Fetching $name $ref from $repo" >&2
+  git clone --quiet --depth 1 --branch "$ref" "$repo" "$dir"
+  echo "$dir"
+}
+
+add_user_to_groups() {
+  local user="$1"; shift
+  [[ "$user" == "root" ]] && return 0
+  for g in "$@"; do
+    if getent group "$g" >/dev/null; then
+      if id -nG "$user" | tr ' ' '\n' | grep -qx "$g"; then
+        continue
+      fi
+      usermod -aG "$g" "$user" && say "Added $user to group $g (log out and back in)"
+    fi
+  done
+}

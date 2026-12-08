@@ -1,0 +1,6 @@
+callsign  [gridsq] dist    Az mode(s)              dial freq    center freq  qual url
+DB0DFR    [JO31RM] 15734  359 Mercury           7.050.30 MHz   7.051.80 MHz   N/A varahf:///DB0DFR?bw=2300&freq=7050.3
+
+DM6TS-10  [JN49FC] 15465  183 Mercury 500      10.146.00 MHz  10.147.50 MHz   N/A varahf:///DM6TS-10?bw=500&freq=10146
+8P6BWS    [GK03ED] 11467  155 ARDOP 2000        7.090.50 MHz   7.092.00 MHz   N/A ardop:///8P6BWS?bw=2000MAX&freq=7090.5
+4F1PUZ-10 [PK04PB] 11569  299 Packet 1200     145.220.00 MHz 145.220.00 MHz   N/A ax25:///4F1PUZ-10?freq=145220
