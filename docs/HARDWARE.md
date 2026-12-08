@@ -61,8 +61,9 @@ console, in a terminal window, or over SSH. Nothing CardputerZero-specific is
 installed or used. `zerolink --fb` also works on its 720×1280 panel: like the
 console's `fbcon=rotate:1`, ZeroLink turns it 90° clockwise and gets 106×30
 cells (12×24 font). A connected HDMI monitor gives 120×33 (1080p).
-The `.deb` is built on Debian 13 and needs glibc 2.38, so it installs on
-trixie images. On an older Bookworm image, build from source with
+The target is Debian 13 (trixie) with ak-rex's uConsole kernel, the same
+Debian release as the CardputerZero, so the arm64 `.deb` installs as it is.
+It needs glibc 2.38; on an older Bookworm image, build from source with
 `install.sh`. The `.deb` has no desktop-menu entry because the store doesn't
 allow one; start `zerolink` from a terminal.
 
