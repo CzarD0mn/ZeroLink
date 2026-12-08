@@ -492,6 +492,21 @@ static int svc_spawn(config_t *c, int svc, char *msg, size_t n)
     return 0;
 }
 
+/* Gone for good: no such process, or a zombie. Unlike alive(), this doesn't
+ * look at the command line, which the kernel empties while a process is
+ * still exiting (and still holding its port and sound card). */
+static int exited(int pid)
+{
+    if (kill(pid, 0) < 0 && errno == ESRCH) return 1;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    char *stat = read_file(path, NULL);
+    if (!stat) return 0; /* no /proc: kill(0) says it is there */
+    int zombie = strstr(stat, ") Z ") != NULL || strstr(stat, ") X ") != NULL;
+    free(stat);
+    return zombie;
+}
+
 void svc_stop(int svc, char *msg, size_t n)
 {
     int pid = svc_pid(svc);
@@ -502,6 +517,9 @@ void svc_stop(int svc, char *msg, size_t n)
     if (kill(-pid, SIGTERM) < 0) kill(pid, SIGTERM);
     for (int i = 0; i < 50 && alive(pid, SERVICES[svc].binary); i++) usleep(100000);
     if (alive(pid, SERVICES[svc].binary) && kill(-pid, SIGKILL) < 0) kill(pid, SIGKILL);
+    /* Wait until it has really exited, so a modem started next finds the
+     * port and sound card free. */
+    for (int i = 0; i < 40 && !exited(pid); i++) usleep(50000);
     char pf[ZL_PATH];
     pidfile(svc, pf, sizeof pf);
     unlink(pf);
