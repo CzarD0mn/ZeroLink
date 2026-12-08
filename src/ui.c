@@ -574,8 +574,10 @@ static void handle_key(int k)
 
 static void read_keys(void)
 {
-    nodelay(stdscr, TRUE);
     for (;;) {
+        /* Every pass: a modal (the editor) may have made stdscr blocking, and
+         * then this loop would never return to redraw. */
+        nodelay(stdscr, TRUE);
         wint_t ch;
         int r = wget_wch(stdscr, &ch);
         if (r == ERR) break;
