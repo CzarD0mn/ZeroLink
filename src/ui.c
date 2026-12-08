@@ -499,7 +499,7 @@ static int compute_large(int h, int w)
     int pref = U.hooks.layout_pref ? U.hooks.layout_pref() : 0;
     if (pref == 1) return 0;
     if (pref == 2) return w >= 60 && h >= 16;
-    return w >= 80 && h >= 24;
+    return w >= 80 && h >= 20;
 }
 
 void ui_main_size(int *h, int *w)

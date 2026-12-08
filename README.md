@@ -169,7 +169,7 @@ size changes:
 | Screen | Layout |
 |--------|--------|
 | 40×10 (LCD, 8×16 font) or 53×14 (LCD, 6×12 font) | **Compact**: title row, one list or page, key-hint row |
-| 80×24 and larger (HDMI, uConsole, SSH, desktop) | **Large**: a status sidebar (station, mail counts, modem states, display), and split panes: folder list + message preview, compose form + body, session transcript + modem log |
+| 80×20 and larger (HDMI, uConsole, SSH, desktop) | **Large**: a status sidebar (station, mail counts, modem states, display), and split panes: folder list + message preview, compose form + body, session transcript + modem log |
 
 **Settings → Layout** forces `compact` or `large` instead of `auto`.
 
@@ -324,7 +324,7 @@ make demo            # try the UI with sample mail
 make check           # build + unit tests + shellcheck
 ```
 
-Resize the terminal to 40×10, 53×14 or 80×24+ to see each layout.
+Resize the terminal to 40×10, 53×14 or 80×20+ to see each layout.
 
 Framebuffer mode can be tried without the device. A file stands in for
 the framebuffer and a FIFO of `struct input_event` for the keypad:

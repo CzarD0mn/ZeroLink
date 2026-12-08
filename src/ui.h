@@ -2,7 +2,7 @@
  *
  * Compact layout (the CardputerZero LCD: 40x10 with the default font,
  * 53x14 with Terminus 6x12): title row, content, key-hint row.
- * Large layout (>= 80x24: HDMI, uConsole, SSH): the same plus a status
+ * Large layout (>= 80x20: HDMI, uConsole, SSH): the same plus a status
  * sidebar, and screens may split into list + preview panes.
  *
  * The main loop sleeps in poll() until a key, watched file descriptor,

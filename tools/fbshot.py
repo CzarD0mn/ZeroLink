@@ -10,17 +10,21 @@ steps: key names (ENTER ESC UP DOWN LEFT RIGHT PGUP PGDN BKSP TAB SPACE, a-z,
        'escdown:NAME' = screenshot while esc is held.
 FBSHOT_SCALE=1 saves at the exact screen size (the store wants 320x170);
 the default 3 makes small screens readable. FB_ARGS replaces --demo.
+FBSHOT_BPP=16|32 sets the framebuffer depth (default 16). A portrait
+framebuffer (taller than wide, e.g. the uConsole's 720x1280 panel) is saved
+as the panel holds it and, as NAME-view.png, turned the way it is seen.
 Screens show the demo station K1ABC."""
 import os, sys, time, struct, subprocess, signal
 from PIL import Image
 out, size, steps = sys.argv[1], sys.argv[2], sys.argv[3].split()
 w, h = map(int, size.split("x"))
+BPP = int(os.environ.get("FBSHOT_BPP", "16"))
 os.makedirs(out, exist_ok=True)
 fb = os.path.join(out, "fb.raw"); fifo = os.path.join(out, "kbd.fifo")
 for p in (fb, fifo):
     if os.path.exists(p): os.unlink(p)
 os.mkfifo(fifo)
-env = dict(os.environ, ZEROLINK_FB_FILE=f"{fb}:{w}x{h}:16", ZEROLINK_INPUT=fifo,
+env = dict(os.environ, ZEROLINK_FB_FILE=f"{fb}:{w}x{h}:{BPP}", ZEROLINK_INPUT=fifo,
            ZEROLINK_KEYMAP=os.path.abspath("tests/fixtures/tca8418_keypad_m5stack_keymap.map"))
 env.pop("TERM", None)
 extra = os.environ.get("FB_ARGS", "--demo").split()
@@ -41,13 +45,12 @@ def tap(code, mod=None):
     if mod: ev(mod, 0)
 def shot(name):
     data = open(fb, "rb").read()
-    img = Image.new("RGB", (w, h)); px = img.load()
-    for y in range(h):
-        for x in range(w):
-            v = data[(y * w + x) * 2] | data[(y * w + x) * 2 + 1] << 8
-            px[x, y] = ((v >> 11) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3)
-    scale = int(os.environ.get("FBSHOT_SCALE", "3" if w <= 480 else "1"))
-    img.resize((w * scale, h * scale), Image.NEAREST).save(os.path.join(out, name + ".png"))
+    img = Image.frombuffer("RGB", (w, h), data, "raw", "BGR;16" if BPP == 16 else "BGRX", 0, 1)
+    scale = int(os.environ.get("FBSHOT_SCALE", "3" if max(w, h) <= 480 else "1"))
+    img = img.resize((w * scale, h * scale), Image.NEAREST)
+    img.save(os.path.join(out, name + ".png"))
+    if h > w:  # ZeroLink draws a portrait panel rotated 90 degrees clockwise
+        img.transpose(Image.Transpose.ROTATE_90).save(os.path.join(out, name + "-view.png"))
 time.sleep(1.5)
 for s in steps:
     if s.startswith("shot:"): shot(s[5:]); continue

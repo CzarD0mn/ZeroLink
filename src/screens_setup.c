@@ -195,7 +195,11 @@ static void setup_draw(screen_t *s, WINDOW *w, int h, int wd)
         const char *note = sel == 0 ? "Pat, Hamlib, Dire Wolf, ardopcf and Mercury. Needs internet and sudo."
                            : sel == SETUP_ROWS - 1 ? "Installed versions, sound cards, ports, displays."
                                                    : COMPONENTS[sel - 1].note;
-        put(w, rows + 1, 0, note, A(C_DIM, 0), wd);
+        strv lines;
+        sv_init(&lines);
+        wrap_text(note, wd, &lines);
+        for (int i = 0; i < lines.n && rows + 1 + i < h; i++) put(w, rows + 1 + i, 0, lines.v[i], A(C_DIM, 0), wd);
+        sv_free(&lines);
     }
 }
 
@@ -713,7 +717,7 @@ static void e_stop(screen_t *s)
 static void e_layout(screen_t *s)
 {
     (void)s;
-    static const char *const o[] = {"auto     large when >= 80x24", "compact  always the LCD layout",
+    static const char *const o[] = {"auto     large when >= 80x20", "compact  always the LCD layout",
                                     "large    sidebar + split panes"};
     static const char *const v[] = {"auto", "compact", "large"};
     int cur = zl_layout_pref();

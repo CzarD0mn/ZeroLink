@@ -28,7 +28,7 @@ What ZeroLink assumes from this:
 ## Bigger screens
 
 ZeroLink switches to its **large layout** (sidebar and split panes) whenever
-the screen is at least 80×24 cells, and back when it shrinks. **Settings →
+the screen is at least 80×20 cells, and back when it shrinks. **Settings →
 Layout** can pin either layout.
 
 | Setup | Cells | What to do |
