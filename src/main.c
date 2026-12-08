@@ -1,0 +1,181 @@
+/* ZeroLink: a pocket Winlink client for the M5Stack CardputerZero and
+ * other small Linux machines. See README.md. */
+#define _GNU_SOURCE
+#include <locale.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "demo.h"
+#include "installer.h"
+#include "paths.h"
+#include "pat.h"
+#include "sysinfo.h"
+#include "zl.h"
+
+#ifndef ZL_VERSION
+#define ZL_VERSION "0.2.0"
+#endif
+
+static void usage(FILE *f)
+{
+    fputs("usage: zerolink [--demo] [command]\n"
+          "\n"
+          "  (no command)       start the UI\n"
+          "  --demo             use a throwaway sandbox with sample mail\n"
+          "  doctor             installed tools, sound cards, ports, displays, problems\n"
+          "  install [all|COMPONENT...]\n"
+          "                     run the helper install scripts (uses sudo); components:\n"
+          "                     pat ardop mercury ax25 hamlib permissions font display\n"
+          "  modem start|stop|status|cmd [ardop|mercury|ax25|rig]\n"
+          "  sync               write ZeroLink settings into Pat's config.json\n"
+          "  version            print the version\n",
+          f);
+}
+
+static int cmd_modem(int argc, char **argv)
+{
+    if (argc < 1) {
+        usage(stderr);
+        return 2;
+    }
+    const char *action = argv[0];
+    int which[SVC_COUNT], n = 0;
+    for (int i = 1; i < argc; i++) {
+        int s = svc_by_name(argv[i]);
+        if (s < 0) {
+            fprintf(stderr, "unknown modem '%s' (ardop, mercury, ax25, rig)\n", argv[i]);
+            return 2;
+        }
+        which[n++] = s;
+    }
+    if (!n)
+        for (int i = 0; i < SVC_COUNT; i++) which[n++] = i;
+    int rc = 0;
+    char msg[256];
+    for (int i = 0; i < n; i++) {
+        int s = which[i];
+        if (!strcmp(action, "status")) {
+            printf("%-8s %s\n", SERVICES[s].name, svc_state_name(svc_state(&ZL.cfg, s)));
+        } else if (!strcmp(action, "start")) {
+            if (svc_start(&ZL.cfg, s, msg, sizeof msg) < 0) rc = 1;
+            else if (svc_wait_ready(&ZL.cfg, s, 15000)) scopy(msg + strlen(msg), sizeof msg - strlen(msg), " (ready)");
+            puts(msg);
+        } else if (!strcmp(action, "stop")) {
+            svc_stop(s, msg, sizeof msg);
+            puts(msg);
+        } else if (!strcmp(action, "cmd")) {
+            write_generated_configs(&ZL.cfg);
+            strv a;
+            sv_init(&a);
+            build_argv(s, &ZL.cfg, NULL, &a);
+            char *line = sv_shell_join(&a);
+            puts(line);
+            free(line);
+            sv_free(&a);
+        } else {
+            usage(stderr);
+            return 2;
+        }
+    }
+    return rc;
+}
+
+static void restore_font(void)
+{
+    const char *f = cfg_str(&ZL.cfg, "ui.console_font", "");
+    char msg[256];
+    if (*f && on_linux_console()) set_console_font(f, msg, sizeof msg);
+}
+
+static void start_hook(void)
+{
+    if (!*cfg_callsign(&ZL.cfg)) first_run();
+}
+
+int main(int argc, char **argv)
+{
+    setlocale(LC_ALL, "");
+    signal(SIGPIPE, SIG_IGN);
+    int i = 1, demo = 0;
+    for (; i < argc && argv[i][0] == '-'; i++) {
+        if (!strcmp(argv[i], "--demo")) demo = 1;
+        else if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-V")) {
+            puts("ZeroLink " ZL_VERSION);
+            return 0;
+        } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            usage(stdout);
+            return 0;
+        } else {
+            fprintf(stderr, "unknown option %s\n", argv[i]);
+            usage(stderr);
+            return 2;
+        }
+    }
+    if (demo) {
+        const char *root = demo_setup();
+        if (!root) {
+            perror("demo sandbox");
+            return 1;
+        }
+        fprintf(stderr, "Demo sandbox: %s\n", root);
+    }
+    paths_init();
+    paths_ensure();
+    if (cfg_load(&ZL.cfg, NULL) < 0) fprintf(stderr, "zerolink: settings file was unreadable; set aside as .bad\n");
+
+    const char *cmd = i < argc ? argv[i] : NULL;
+    int rc = 0;
+    if (cmd && !strcmp(cmd, "version")) {
+        puts("ZeroLink " ZL_VERSION);
+    } else if (cmd && !strcmp(cmd, "doctor")) {
+        char *r = doctor_report(&ZL.cfg);
+        fputs(r, stdout);
+        free(r);
+        strv p;
+        sv_init(&p);
+        rc = cfg_problems(&ZL.cfg, &p) ? 1 : 0;
+        sv_free(&p);
+    } else if (cmd && !strcmp(cmd, "install")) {
+        const char *all[] = {"all"};
+        int n = argc - i - 1;
+        for (int k = 0; k < n; k++)
+            if (strcmp(argv[i + 1 + k], "all") && component_by_key(argv[i + 1 + k]) < 0) {
+                fprintf(stderr, "unknown component '%s'\n", argv[i + 1 + k]);
+                return 2;
+            }
+        rc = n ? install_run((const char *const *)argv + i + 1, n) : install_run(all, 1);
+    } else if (cmd && !strcmp(cmd, "modem")) {
+        rc = cmd_modem(argc - i - 1, argv + i + 1);
+    } else if (cmd && !strcmp(cmd, "sync")) {
+        if (!pat_binary()) {
+            fputs("pat is not installed\n", stderr);
+            rc = 1;
+        } else {
+            rc = pat_sync(&ZL.cfg) ? 1 : 0;
+            write_generated_configs(&ZL.cfg);
+            printf("Updated %s\n", path_pat_config());
+        }
+    } else if (cmd) {
+        fprintf(stderr, "unknown command '%s'\n", cmd);
+        usage(stderr);
+        rc = 2;
+    } else {
+        if (!isatty(0) || !isatty(1)) {
+            fputs("zerolink: the UI needs a terminal\n", stderr);
+            return 2;
+        }
+        restore_font();
+        ui_hooks_t hooks = {zl_header, zl_sidebar, zl_refresh, 2000, zl_layout_pref};
+        zl_refresh();
+        ui_init(&hooks);
+        ui_run(home_new(), *cfg_callsign(&ZL.cfg) ? NULL : start_hook);
+        ui_end();
+        if (cfg_bool(&ZL.cfg, "ui.stop_modems_on_exit")) svc_stop_all();
+    }
+    cfg_free(&ZL.cfg);
+    pat_binary_reset();
+    return rc;
+}

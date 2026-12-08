@@ -1,0 +1,605 @@
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "paths.h"
+#include "pat.h"
+#include "proc.h"
+#include "zl.h"
+
+/* ---- connect ------------------------------------------------------- */
+
+typedef struct {
+    screen_t s;
+    int transport;
+    char target[32], freq[24];
+    int send_only;
+    listpos_t p;
+} connect_t;
+
+static void load_target(connect_t *c)
+{
+    char key[64];
+    snprintf(key, sizeof key, "last_target.%s", TRANSPORTS[c->transport].name);
+    scopy(c->target, sizeof c->target, cfg_str(&ZL.cfg, key, ""));
+    c->freq[0] = 0;
+}
+
+static int not_telnet(screen_t *s) { return ((connect_t *)s)->transport != TR_TELNET; }
+static void v_mode(screen_t *s, char *b, size_t n) { scopy(b, n, TRANSPORTS[((connect_t *)s)->transport].title); }
+static void v_target(screen_t *s, char *b, size_t n) { connect_t *c = (connect_t *)s; scopy(b, n, *c->target ? c->target : "<pick or type>"); }
+static void v_find(screen_t *s, char *b, size_t n) { (void)s; scopy(b, n, "(pat rmslist)"); }
+static void v_send_only(screen_t *s, char *b, size_t n) { scopy(b, n, ((connect_t *)s)->send_only ? "yes" : "no"); }
+
+static void v_freq(screen_t *s, char *b, size_t n)
+{
+    connect_t *c = (connect_t *)s;
+    if (!*c->freq) scopy(b, n, "-");
+    else snprintf(b, n, "%s%s", c->freq, cfg_bool(&ZL.cfg, "rig.enabled") ? "" : " (tune radio)");
+}
+
+static void v_favs(screen_t *s, char *b, size_t n)
+{
+    (void)s;
+    snprintf(b, n, "%d saved", cJSON_GetArraySize(cfg_node(&ZL.cfg, "favorites")));
+}
+
+static void e_mode(screen_t *s)
+{
+    connect_t *c = (connect_t *)s;
+    const char *o[TR_COUNT];
+    for (int i = 0; i < TR_COUNT; i++) o[i] = TRANSPORTS[i].title;
+    int i = ui_choose("Mode", o, TR_COUNT, c->transport);
+    if (i >= 0 && i != c->transport) {
+        c->transport = i;
+        load_target(c);
+    }
+}
+
+static void e_target(screen_t *s)
+{
+    connect_t *c = (connect_t *)s;
+    char *v = ui_prompt("Gateway callsign", c->target, PROMPT_UPPER);
+    if (v) {
+        char *t = str_trim(v);
+        str_upper(t);
+        scopy(c->target, sizeof c->target, t);
+        free(v);
+    }
+}
+
+static void e_freq(screen_t *s)
+{
+    connect_t *c = (connect_t *)s;
+    char *v = ui_prompt("Dial frequency kHz", c->freq, 0);
+    if (v) {
+        scopy(c->freq, sizeof c->freq, str_trim(v));
+        free(v);
+    }
+}
+
+static void e_send_only(screen_t *s) { ((connect_t *)s)->send_only ^= 1; }
+
+static void e_find(screen_t *s)
+{
+    connect_t *c = (connect_t *)s;
+    if (!pat_binary()) {
+        ui_message("Pat is not installed. Use Setup & install.", NULL);
+        return;
+    }
+    const char *band = "";
+    static const char *const bands[] = {"any", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "10m"};
+    if (c->transport == TR_ARDOP || c->transport == TR_MERCURY) {
+        int b = ui_choose("Band", bands, 9, 0);
+        if (b < 0) return;
+        band = b ? bands[b] : "";
+    }
+    ui_notify("Fetching gateway list...");
+    ui_redraw();
+    gateway_t *gws;
+    char *raw;
+    int n = pat_rmslist(c->transport, &ZL.cfg, band, &gws, &raw);
+    ui_notify("%s", "");
+    if (!n) {
+        size_t l = strlen(raw);
+        ui_message(*raw ? raw + (l > 300 ? l - 300 : 0) : "No gateways found.", "rmslist");
+    } else {
+        char **labels = xcalloc((size_t)n, sizeof(char *));
+        for (int i = 0; i < n; i++) {
+            labels[i] = xmalloc(128);
+            gateway_label(&gws[i], labels[i], 128);
+        }
+        char title[48];
+        snprintf(title, sizeof title, "%d gateways", n);
+        int i = ui_choose(title, (const char *const *)labels, n, 0);
+        if (i >= 0) {
+            scopy(c->target, sizeof c->target, gws[i].call);
+            if (!url_freq(gws[i].url, c->freq, sizeof c->freq)) scopy(c->freq, sizeof c->freq, gws[i].dial);
+        }
+        for (int k = 0; k < n; k++) free(labels[k]);
+        free(labels);
+    }
+    free(gws);
+    free(raw);
+}
+
+static void e_favs(screen_t *s)
+{
+    connect_t *c = (connect_t *)s;
+    cJSON *favs = cfg_node(&ZL.cfg, "favorites");
+    if (!cJSON_IsArray(favs)) {
+        cfg_set_node(&ZL.cfg, "favorites", cJSON_CreateArray());
+        favs = cfg_node(&ZL.cfg, "favorites");
+    }
+    int n = cJSON_GetArraySize(favs);
+    char **labels = xcalloc((size_t)n + 1, sizeof(char *));
+    for (int i = 0; i < n; i++) {
+        cJSON *f = cJSON_GetArrayItem(favs, i);
+        const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(f, "name"));
+        const char *tr = cJSON_GetStringValue(cJSON_GetObjectItem(f, "transport"));
+        const char *tg = cJSON_GetStringValue(cJSON_GetObjectItem(f, "target"));
+        labels[i] = xasprintf("%s  %s %s", name ? name : "?", tr ? tr : "", tg ? tg : "");
+    }
+    labels[n] = xstrdup("+ Save current as favorite");
+    int i = ui_choose("Favorites", (const char *const *)labels, n + 1, 0);
+    for (int k = 0; k <= n; k++) free(labels[k]);
+    free(labels);
+    if (i < 0) return;
+    if (i == n) {
+        if (c->transport != TR_TELNET && !*c->target) {
+            ui_message("Set a gateway first.", NULL);
+            return;
+        }
+        char *name = ui_prompt("Favorite name", *c->target ? c->target : "Telnet CMS", 0);
+        if (!name || !*name) {
+            free(name);
+            return;
+        }
+        cJSON *f = cJSON_CreateObject();
+        cJSON_AddStringToObject(f, "name", name);
+        cJSON_AddStringToObject(f, "transport", TRANSPORTS[c->transport].name);
+        cJSON_AddStringToObject(f, "target", c->target);
+        cJSON_AddStringToObject(f, "freq", c->freq);
+        cJSON_AddItemToArray(favs, f);
+        free(name);
+        cfg_save(&ZL.cfg);
+        ui_notify("Saved");
+        return;
+    }
+    cJSON *f = cJSON_GetArrayItem(favs, i);
+    const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(f, "name"));
+    static const char *const acts[] = {"Use", "Delete"};
+    int a = ui_choose(name ? name : "Favorite", acts, 2, 0);
+    if (a == 0) {
+        const char *tr = cJSON_GetStringValue(cJSON_GetObjectItem(f, "transport"));
+        int t = tr ? transport_by_name(tr) : -1;
+        c->transport = t >= 0 ? t : TR_ARDOP;
+        const char *tg = cJSON_GetStringValue(cJSON_GetObjectItem(f, "target"));
+        const char *fq = cJSON_GetStringValue(cJSON_GetObjectItem(f, "freq"));
+        scopy(c->target, sizeof c->target, tg ? tg : "");
+        scopy(c->freq, sizeof c->freq, fq ? fq : "");
+    } else if (a == 1) {
+        cJSON_DeleteItemFromArray(favs, i);
+        cfg_save(&ZL.cfg);
+    }
+}
+
+static void do_connect(screen_t *s)
+{
+    connect_t *c = (connect_t *)s;
+    if (!pat_binary()) {
+        ui_message("Pat is not installed. Use Setup & install.", NULL);
+        return;
+    }
+    strv probs;
+    sv_init(&probs);
+    if (cfg_problems(&ZL.cfg, &probs)) {
+        char *j = sv_join(&probs, "\n");
+        char *t = xasprintf("Fix in Settings:\n%s", j);
+        ui_message(t, NULL);
+        free(t);
+        free(j);
+        sv_free(&probs);
+        return;
+    }
+    sv_free(&probs);
+    if (c->transport != TR_TELNET && !*c->target) {
+        ui_message("Choose a gateway first.", NULL);
+        return;
+    }
+    char key[64];
+    cfg_set_str(&ZL.cfg, "ui.last_transport", TRANSPORTS[c->transport].name);
+    snprintf(key, sizeof key, "last_target.%s", TRANSPORTS[c->transport].name);
+    cfg_set_str(&ZL.cfg, key, c->target);
+    zl_save();
+    char url[256];
+    pat_connect_url(c->transport, c->target, &ZL.cfg, c->freq, url, sizeof url);
+    ui_push(session_new(url, TRANSPORTS[c->transport].service, c->send_only));
+}
+
+static const field_t CONNECT_FIELDS[] = {
+    {"Mode", v_mode, e_mode, NULL},
+    {"Gateway", v_target, e_target, not_telnet},
+    {"Find gateway", v_find, e_find, not_telnet},
+    {"Dial kHz", v_freq, e_freq, not_telnet},
+    {"Favorites", v_favs, e_favs, NULL},
+    {"Send only", v_send_only, e_send_only, NULL},
+    {">> Connect", NULL, do_connect, NULL},
+};
+#define NCONNECT ((int)(sizeof CONNECT_FIELDS / sizeof CONNECT_FIELDS[0]))
+
+static void connect_draw(screen_t *s, WINDOW *w, int h, int wd)
+{
+    connect_t *c = (connect_t *)s;
+    form_draw(s, CONNECT_FIELDS, NCONNECT, &c->p, w, 0, 0, h, wd);
+    if (ui_large() && h > NCONNECT + 4) {
+        char url[256];
+        pat_connect_url(c->transport, *c->target ? c->target : "CALL", &ZL.cfg, c->freq, url, sizeof url);
+        hline_at(w, NCONNECT + 1, 0, wd);
+        put(w, NCONNECT + 2, 0, "Pat will run:", A(C_DIM, 0), wd);
+        char line[300];
+        snprintf(line, sizeof line, "pat connect %s", url);
+        put(w, NCONNECT + 3, 0, line, A_NORMAL, wd);
+        int svc = TRANSPORTS[c->transport].service;
+        if (svc >= 0) {
+            snprintf(line, sizeof line, "Modem: %s (%s)", SERVICES[svc].title, svc_state_name(ZL.svc[svc]));
+            put(w, NCONNECT + 4, 0, line, state_attr(ZL.svc[svc]), wd);
+        }
+    }
+}
+
+static int connect_key(screen_t *s, int k)
+{
+    connect_t *c = (connect_t *)s;
+    if (k == 'c') {
+        do_connect(s);
+        return 1;
+    }
+    return form_key(s, CONNECT_FIELDS, NCONNECT, &c->p, k);
+}
+
+static void connect_destroy(screen_t *s) { free(s); } /* also used by modems */
+
+screen_t *connect_new(void)
+{
+    connect_t *c = xcalloc(1, sizeof *c);
+    screen_init(&c->s, "Connect", "Enter:edit c:connect `:back");
+    int t = transport_by_name(cfg_str(&ZL.cfg, "ui.last_transport", "ardop"));
+    c->transport = t >= 0 ? t : TR_ARDOP;
+    load_target(c);
+    c->s.draw = connect_draw;
+    c->s.key = connect_key;
+    c->s.destroy = connect_destroy;
+    return &c->s;
+}
+
+/* ---- session ------------------------------------------------------- */
+
+typedef struct {
+    screen_t s;
+    char url[256];
+    int service, send_only, started, failed, aborts;
+    proc_t proc;
+    int have_proc;
+    strv pre; /* lines shown before pat's own output */
+    pager_t p, modem_log;
+    char *answered;
+} session_t;
+
+static char *session_text(session_t *x)
+{
+    sbuf b;
+    sb_init(&b);
+    for (int i = 0; i < x->pre.n; i++) sb_printf(&b, "%s\n", x->pre.v[i]);
+    if (x->have_proc) {
+        for (int i = 0; i < x->proc.lines.n; i++) sb_printf(&b, "%s\n", x->proc.lines.v[i]);
+        if (x->proc.partial.len) sb_printf(&b, "%s\n", x->proc.partial.s);
+        if (!proc_running(&x->proc))
+            sb_puts(&b, x->proc.status ? "-- pat exited with an error --" : "-- session complete --");
+    }
+    return sb_steal(&b);
+}
+
+static void session_start(session_t *x)
+{
+    x->started = 1;
+    if (x->service >= 0) {
+        const svc_spec_t *sp = &SERVICES[x->service];
+        if (!svc_installed(x->service)) {
+            sv_pushf(&x->pre, "%s is not installed.", sp->title);
+            sv_push(&x->pre, "Install it from Setup & install.");
+            x->failed = 1;
+            return;
+        }
+        if (!svc_ready(&ZL.cfg, x->service)) {
+            sv_pushf(&x->pre, "Starting %s...", sp->title);
+            ui_redraw();
+            char msg[256];
+            if (svc_start(&ZL.cfg, x->service, msg, sizeof msg) < 0 ||
+                !svc_wait_ready(&ZL.cfg, x->service, 15000)) {
+                sv_pushf(&x->pre, "Modem failed: %s", msg);
+                char *tail = svc_tail(x->service, 8);
+                char *save = NULL;
+                for (char *l = strtok_r(tail, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) sv_push(&x->pre, l);
+                free(tail);
+                x->failed = 1;
+                zl_refresh();
+                return;
+            }
+            sv_push(&x->pre, "Modem ready.");
+            zl_refresh();
+        }
+    }
+    sv_pushf(&x->pre, "$ pat connect %s", x->url);
+    strv argv;
+    sv_init(&argv);
+    pat_connect_argv(x->url, x->send_only, &argv);
+    char log[ZL_PATH];
+    snprintf(log, sizeof log, "%s/pat-session.log", path_log_dir());
+    if (proc_spawn(&x->proc, argv.v, log) == 0) {
+        x->have_proc = 1;
+        x->s.watch_fd = x->proc.out_fd;
+    } else {
+        sv_push(&x->pre, "Could not start pat.");
+        x->failed = 1;
+    }
+    sv_free(&argv);
+}
+
+static void session_tick(screen_t *s)
+{
+    session_t *x = (session_t *)s;
+    if (!x->have_proc) return;
+    proc_read(&x->proc);
+    x->s.watch_fd = x->proc.out_fd;
+    if (!proc_running(&x->proc)) {
+        x->s.tick_ms = 0;
+        return;
+    }
+    const char *partial = x->proc.partial.s ? x->proc.partial.s : "";
+    if (pat_account_prompt(partial) && (!x->answered || strcmp(x->answered, partial) != 0)) {
+        free(x->answered);
+        x->answered = xstrdup(partial);
+        sbuf ctx;
+        sb_init(&ctx);
+        int from = x->proc.lines.n > 4 ? x->proc.lines.n - 4 : 0;
+        for (int i = from; i < x->proc.lines.n; i++) sb_printf(&ctx, "%s\n", x->proc.lines.v[i]);
+        int yes;
+        if (strcasestr(ctx.s, "account")) {
+            yes = ui_confirm("Pat could not confirm your Winlink account. Continuing starts an "
+                             "over-the-air account activation and a new password will be mailed "
+                             "to you. Continue?",
+                             "Winlink account");
+        } else {
+            sb_puts(&ctx, partial);
+            yes = ui_confirm(ctx.s, "Pat asks");
+        }
+        sb_free(&ctx);
+        proc_send(&x->proc, yes ? "c\n" : "a\n");
+    }
+}
+
+static void session_show(screen_t *s)
+{
+    session_t *x = (session_t *)s;
+    if (!x->started) {
+        ui_redraw();
+        session_start(x);
+    }
+}
+
+static void session_right(screen_t *s, char *b, size_t n)
+{
+    session_t *x = (session_t *)s;
+    if (x->failed) scopy(b, n, "failed");
+    else if (!x->have_proc) scopy(b, n, "starting");
+    else scopy(b, n, proc_running(&x->proc) ? "live" : "done");
+}
+
+static void session_draw(screen_t *s, WINDOW *w, int h, int wd)
+{
+    session_t *x = (session_t *)s;
+    char *text = session_text(x);
+    int th = h;
+    if (ui_large() && x->service >= 0 && h >= 16) {
+        th = h * 2 / 3;
+        hline_at(w, th, 0, wd);
+        char title[64];
+        snprintf(title, sizeof title, " %s log ", SERVICES[x->service].name);
+        put(w, th, 2, title, A(C_DIM, 0), wd - 4);
+        char *tail = svc_tail(x->service, 50);
+        pager_draw(&x->modem_log, w, th + 1, 0, h - th - 1, wd, tail);
+        free(tail);
+    }
+    pager_draw(&x->p, w, 0, 0, th, wd, text);
+    free(text);
+}
+
+static int session_key(screen_t *s, int k)
+{
+    session_t *x = (session_t *)s;
+    int running = x->have_proc && proc_running(&x->proc);
+    int h, w;
+    ui_main_size(&h, &w);
+    if (k == 'x' && running) {
+        /* Pat can sit out a modem's dial timeout after Ctrl-C; a second
+         * x stops it hard. */
+        if (x->aborts++ == 0) {
+            proc_interrupt(&x->proc);
+            ui_notify("Aborting... (x again to force)");
+        } else {
+            proc_kill(&x->proc);
+            ui_notify("pat stopped");
+        }
+        return 1;
+    }
+    if (k == 'i' && running) {
+        char *t = ui_prompt("Send to pat", "", 0);
+        if (t) {
+            char *line = xasprintf("%s\n", t);
+            proc_send(&x->proc, line);
+            free(line);
+            free(t);
+        }
+        return 1;
+    }
+    if (key_back(k)) {
+        if (running) {
+            if (!ui_confirm("Session still running. Abort it?", NULL)) return 1;
+            proc_interrupt(&x->proc);
+            ui_notify("Stopping pat...");
+            ui_redraw();
+            for (int i = 0; i < 30 && proc_running(&x->proc); i++) usleep(100000);
+            proc_kill(&x->proc); /* no-op if it already exited */
+        }
+        zl_refresh();
+        ui_pop();
+        return 1;
+    }
+    return pager_key(&x->p, k, h);
+}
+
+static void session_destroy(screen_t *s)
+{
+    session_t *x = (session_t *)s;
+    if (x->have_proc) proc_free(&x->proc);
+    sv_free(&x->pre);
+    pager_free(&x->p);
+    pager_free(&x->modem_log);
+    free(x->answered);
+    free(x);
+}
+
+screen_t *session_new(const char *url, int service, int send_only)
+{
+    session_t *x = xcalloc(1, sizeof *x);
+    screen_init(&x->s, "Session", "x:abort i:input `:back");
+    scopy(x->url, sizeof x->url, url);
+    x->service = service;
+    x->send_only = send_only;
+    sv_init(&x->pre);
+    pager_init(&x->p, 1);
+    pager_init(&x->modem_log, 1);
+    /* Output wakes us through watch_fd; the timer catches prompts that
+     * arrive without a newline and the child's exit. */
+    x->s.tick_ms = 500;
+    x->s.draw = session_draw;
+    x->s.key = session_key;
+    x->s.show = session_show;
+    x->s.tick = session_tick;
+    x->s.right = session_right;
+    x->s.destroy = session_destroy;
+    return &x->s;
+}
+
+/* ---- modems -------------------------------------------------------- */
+
+typedef struct {
+    screen_t s;
+    listpos_t p;
+} modems_t;
+
+static void modems_draw(screen_t *s, WINDOW *w, int h, int wd)
+{
+    modems_t *m = (modems_t *)s;
+    list_fix(&m->p, SVC_COUNT, h);
+    char label[64];
+    for (int i = 0; i < SVC_COUNT && i < h; i++) {
+        snprintf(label, sizeof label, "%d %s", i + 1, SERVICES[i].title);
+        draw_row(w, i, 0, wd, label, svc_state_name(ZL.svc[i]), state_attr(ZL.svc[i]), i == m->p.sel);
+    }
+    if (ui_large() && h > SVC_COUNT + 4) {
+        int y = SVC_COUNT + 1;
+        hline_at(w, y++, 0, wd);
+        put(w, y++, 0, "Only one sound-card modem runs at a time; starting one stops the others.",
+            A(C_DIM, 0), wd);
+        char line[160];
+        snprintf(line, sizeof line, "Audio: %s / %s   PTT: %s", cfg_str(&ZL.cfg, "audio.capture", ""),
+                 cfg_str(&ZL.cfg, "audio.playback", ""), cfg_str(&ZL.cfg, "ptt.method", ""));
+        put(w, y++, 0, line, A_NORMAL, wd);
+    }
+}
+
+static void modem_actions(int i)
+{
+    const svc_spec_t *sp = &SERVICES[i];
+    if (!svc_installed(i)) {
+        char q[128];
+        snprintf(q, sizeof q, "%s is not installed. Install now?", sp->title);
+        if (ui_confirm(q, NULL)) {
+            const char *keys[] = {sp->component};
+            install_components(keys, 1);
+        }
+        return;
+    }
+    int running = svc_pid(i) != 0;
+    const char *on[] = {"Stop", "Restart", "View log", "Show command"};
+    const char *off[] = {"Start", "View log", "Show command"};
+    const char *const *opts = running ? on : off;
+    int n = running ? 4 : 3;
+    int c = ui_choose(sp->title, opts, n, 0);
+    if (c < 0) return;
+    const char *choice = opts[c];
+    char msg[256];
+    if (!strcmp(choice, "Stop") || !strcmp(choice, "Restart")) {
+        svc_stop(i, msg, sizeof msg);
+        ui_notify("%s", msg);
+    }
+    if (!strcmp(choice, "Start") || !strcmp(choice, "Restart")) {
+        zl_save();
+        ui_notify("Starting %s...", sp->title);
+        ui_redraw();
+        if (svc_start(&ZL.cfg, i, msg, sizeof msg) < 0) {
+            ui_notify("%s", msg);
+            ui_push(logview_new(i));
+        } else {
+            ui_notify("%s", msg);
+        }
+    } else if (!strcmp(choice, "View log")) {
+        ui_push(logview_new(i));
+    } else if (!strcmp(choice, "Show command")) {
+        write_generated_configs(&ZL.cfg);
+        strv a;
+        sv_init(&a);
+        build_argv(i, &ZL.cfg, NULL, &a);
+        char *cmd = sv_shell_join(&a);
+        sv_free(&a);
+        char *extra = i == SVC_MERCURY ? mercury_ini(&ZL.cfg) : i == SVC_AX25 ? direwolf_conf(&ZL.cfg) : xstrdup("");
+        ui_push(textview_new("Command", xasprintf("%s\n\n%s", cmd, extra)));
+        free(cmd);
+        free(extra);
+    }
+    zl_refresh();
+}
+
+static int modems_key(screen_t *s, int k)
+{
+    modems_t *m = (modems_t *)s;
+    if (list_nav(&m->p, SVC_COUNT, k, 4)) return 1;
+    int d = key_digit(k);
+    if (d >= 0 && d < SVC_COUNT) m->p.sel = d;
+    if (key_enter(k) || (d >= 0 && d < SVC_COUNT)) {
+        modem_actions(m->p.sel);
+        return 1;
+    }
+    return 0;
+}
+
+static void modems_show(screen_t *s)
+{
+    (void)s;
+    zl_refresh();
+}
+
+screen_t *modems_new(void)
+{
+    modems_t *m = xcalloc(1, sizeof *m);
+    screen_init(&m->s, "Modems", "Enter:actions `:back");
+    m->s.draw = modems_draw;
+    m->s.key = modems_key;
+    m->s.show = modems_show;
+    m->s.destroy = connect_destroy; /* plain free */
+    return &m->s;
+}

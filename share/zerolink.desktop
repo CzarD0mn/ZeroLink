@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ZeroLink
+GenericName=Winlink client
+Comment=Winlink email over radio with Pat, ARDOP, Mercury and AX.25
+Exec=zerolink
+Terminal=true
+Icon=mail-send-receive
+Categories=Network;Email;HamRadio;
+Keywords=winlink;pat;ardop;mercury;ax25;packet;ham;radio;
