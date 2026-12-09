@@ -324,13 +324,15 @@ int svc_pid(int svc)
 
 int svc_ready(const config_t *c, int svc)
 {
-    return svc_pid(svc) && port_open((int)cfg_int(c, SERVICES[svc].port_key, 0), 200);
+    return svc_pid(svc) && port_listening((int)cfg_int(c, SERVICES[svc].port_key, 0));
 }
 
 svc_state_t svc_state(const config_t *c, int svc)
 {
     if (!svc_pid(svc)) return svc_installed(svc) ? ST_STOPPED : ST_MISSING;
-    return port_open((int)cfg_int(c, SERVICES[svc].port_key, 0), 200) ? ST_READY : ST_STARTING;
+    /* Never connect to check: ardopcf (and Mercury) take a new connection
+     * as their one host and stop reading Pat's, so a call never starts. */
+    return port_listening((int)cfg_int(c, SERVICES[svc].port_key, 0)) ? ST_READY : ST_STARTING;
 }
 
 int svc_active_audio(void)

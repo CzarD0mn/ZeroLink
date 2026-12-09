@@ -523,6 +523,31 @@ long long now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+int net_tcp_listening(const char *text, int port)
+{
+    /* "  0: 0100007F:2153 00000000:0000 0A ..." local address, remote, state */
+    for (const char *l = text; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+        char local[80], remote[80];
+        unsigned st, p;
+        if (sscanf(l, " %*[0-9]: %79s %79s %x", local, remote, &st) != 3) continue;
+        const char *colon = strrchr(local, ':');
+        if (colon && sscanf(colon + 1, "%x", &p) == 1 && (int)p == port && st == 0x0A) return 1;
+    }
+    return 0;
+}
+
+int port_listening(int port)
+{
+    static const char *const files[] = {"/proc/net/tcp", "/proc/net/tcp6"};
+    for (int i = 0; i < 2; i++) {
+        char *t = read_file(files[i], NULL);
+        int yes = t && net_tcp_listening(t, port);
+        free(t);
+        if (yes) return 1;
+    }
+    return 0;
+}
+
 int port_open(int port, int timeout_ms)
 {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);

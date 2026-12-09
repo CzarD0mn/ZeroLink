@@ -77,5 +77,10 @@ long long now_ms(void);
 
 /* Is a TCP port on 127.0.0.1 accepting connections? */
 int port_open(int port, int timeout_ms);
+/* Is a TCP port in the LISTEN state (from /proc/net/tcp and tcp6)? Checks
+ * without connecting: a modem's single host port (ardopcf's, Mercury's)
+ * takes any new connection as its host and drops Pat's. */
+int port_listening(int port);
+int net_tcp_listening(const char *proc_net_tcp, int port); /* parser, tested */
 
 #endif

@@ -557,6 +557,32 @@ static void test_desktop(void)
     CHECK(desktop_entry_remove(m, sizeof m) == 0 && !is_file(p));
 }
 
+/* A modem's readiness is read from /proc/net/tcp: connecting to check
+ * would take ardopcf's one host session away from Pat. */
+static void test_port_listening(void)
+{
+    current = "port listening";
+    const char *t =
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+        "   0: 0100007F:2143 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1\n"
+        "   1: 0100007F:2144 0100007F:B1A2 01 00000000:00000000 00:00000000 00000000  1000        0 2\n";
+    CHECK(net_tcp_listening(t, 8515));  /* 0x2143 listening */
+    CHECK(!net_tcp_listening(t, 8516)); /* 0x2144 only an established connection */
+    CHECK(!net_tcp_listening(t, 8300));
+    CHECK(net_tcp_listening("   0: 00000000000000000000000001000000:20AC 00000000000000000000000000000000:0000 0A x\n", 8364));
+    CHECK(!net_tcp_listening("", 8515));
+
+    int port = free_port();
+    int s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((unsigned short)port),
+                            .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    CHECK(bind(s, (struct sockaddr *)&a, sizeof a) == 0 && listen(s, 4) == 0);
+    CHECK(port_listening(port));
+    CHECK(accept(s, NULL, NULL) < 0); /* the check made no connection */
+    close(s);
+    CHECK(!port_listening(port));
+}
+
 static void test_connect_tries(void)
 {
     current = "connect tries";
@@ -1485,6 +1511,7 @@ int main(int argc, char **argv)
     test_mixer();
     test_profiles();
     test_desktop();
+    test_port_listening();
     test_rmslist();
     test_argv();
     test_generated_configs();
