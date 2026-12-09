@@ -18,7 +18,12 @@ apt_install build-essential git ca-certificates libasound2-dev alsa-utils
 src=$(git_checkout "$ARDOP_REPO" "$ARDOP_REF" ardop)
 say "Building ardopcf $ARDOP_REF (make -j$(make_jobs))"
 warn_low_memory
-make -C "$src" -j"$(make_jobs)" || build_failed "ardopcf $ARDOP_REF"
+# ardopcf 1.0.4.1.3's lib/rawhid/rawhid.c hands its CM108 handle (declared
+# hid_device *, holding a file descriptor) to read/write/close. GCC 14
+# (Debian 13) makes that an error; older compilers only warned, and the code
+# works. Keep ardop's own CFLAGS and turn the error back into a warning.
+make -C "$src" -j"$(make_jobs)" CFLAGS="-g -MMD -Wno-error=int-conversion" \
+  || build_failed "ardopcf $ARDOP_REF"
 
 install -D -m 755 "$src/ardopcf" "$ZL_PREFIX/bin/ardopcf"
 mkdir -p "$ZL_PREFIX/share/doc/ardopcf"

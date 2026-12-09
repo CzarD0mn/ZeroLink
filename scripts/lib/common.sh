@@ -117,7 +117,10 @@ git_checkout() {
   mkdir -p "$ZL_BUILD_DIR"
   rm -rf "$dir"
   say "Fetching $name $ref from $repo" >&2
-  git clone --quiet --depth 1 --branch "$ref" "$repo" "$dir"
+  # In $(...) errexit doesn't apply: fail here, or a failed download would
+  # be reported as a failed build.
+  git clone --quiet --depth 1 --branch "$ref" "$repo" "$dir" >&2 \
+    || die "Could not download $name $ref from $repo (network or DNS?)"
   echo "$dir"
 }
 
