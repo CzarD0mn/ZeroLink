@@ -514,12 +514,15 @@ void svc_stop(int svc, char *msg, size_t n)
         snprintf(msg, n, "%s not running", SERVICES[svc].title);
         return;
     }
+    /* svc_pid() checked that this is our process. From here on, watch only
+     * whether it still exists: its command line can't be trusted while it
+     * exits. A modem started next must find the port and sound card free. */
     if (kill(-pid, SIGTERM) < 0) kill(pid, SIGTERM);
-    for (int i = 0; i < 50 && alive(pid, SERVICES[svc].binary); i++) usleep(100000);
-    if (alive(pid, SERVICES[svc].binary) && kill(-pid, SIGKILL) < 0) kill(pid, SIGKILL);
-    /* Wait until it has really exited, so a modem started next finds the
-     * port and sound card free. */
-    for (int i = 0; i < 40 && !exited(pid); i++) usleep(50000);
+    for (int i = 0; i < 50 && !exited(pid); i++) usleep(100000);
+    if (!exited(pid)) {
+        if (kill(-pid, SIGKILL) < 0) kill(pid, SIGKILL);
+        for (int i = 0; i < 40 && !exited(pid); i++) usleep(50000);
+    }
     char pf[ZL_PATH];
     pidfile(svc, pf, sizeof pf);
     unlink(pf);

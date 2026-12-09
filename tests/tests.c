@@ -588,6 +588,13 @@ static void test_service(const char *self)
     CHECK(svc_pid(SVC_RIG) == 0);
     CHECK(!is_file(pf));
     CHECK(pid <= 0 || !process_alive(pid));
+    if (pid > 0 && process_alive(pid)) { /* say what it was doing */
+        char p[64];
+        snprintf(p, sizeof p, "/proc/%d/stat", pid);
+        char *st = read_file(p, NULL);
+        fprintf(stderr, "  still running after svc_stop: %s", st ? st : "(no stat)\n");
+        free(st);
+    }
     cfg_free(&c);
 }
 
