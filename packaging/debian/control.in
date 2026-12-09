@@ -13,6 +13,6 @@ Description: Winlink email over amateur radio, for the CardputerZero
  ZeroLink is a small terminal UI for Pat (the Winlink client for Linux) and
  the ARDOP, Mercury and AX.25 soft modems, sized for the M5Stack
  CardputerZero's 320x170 screen. It scales up on an HDMI monitor and also
- runs on the uConsole and other Debian machines.
+ runs on the ClockworkPi uConsole.
  .
  Pat, the modems and Hamlib are installed from ZeroLink's Setup screen.

@@ -107,7 +107,7 @@ def deb_field(deb, field):
     return subprocess.run(["dpkg-deb", "-f", deb, field], capture_output=True, text=True).stdout.strip()
 
 
-def check_deb(deb, for_store):
+def check_deb(deb):
     pkg = deb_field(deb, "Package")
     ver = deb_field(deb, "Version")
     arch = deb_field(deb, "Architecture")
@@ -118,7 +118,7 @@ def check_deb(deb, for_store):
     if not re.fullmatch(r"[a-z0-9][a-z0-9.+\-]+", pkg or ""):
         err(f"invalid package name {pkg!r}")
     if arch not in ("arm64", "all"):
-        (err if for_store else warn)(f"Architecture {arch}: the store takes only arm64 or all")
+        err(f"Architecture {arch}: ZeroLink and the store take only arm64 (or all)")
     m = re.fullmatch(r"\s*([^<]*?)\s*<([^>]+@[^>]+)>\s*", maint)
     if not m:
         err(f"Maintainer must be 'Name <email>', got {maint!r}")
@@ -342,10 +342,9 @@ def main():
     g.add_argument("--online", action="store_true", default=True)
     g.add_argument("--offline", action="store_true")
     ap.add_argument("--require-online", action="store_true")
-    ap.add_argument("--not-for-store", action="store_true", help="an amd64 test build: arch is only a warning")
     a = ap.parse_args()
 
-    info = check_deb(a.deb, not a.not_for_store)
+    info = check_deb(a.deb)
     ab = check_app_builder(a.app_builder, info)
     ran = False
     if not a.offline:

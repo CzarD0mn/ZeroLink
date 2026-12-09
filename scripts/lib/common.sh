@@ -38,10 +38,14 @@ target_user() {
   fi
 }
 
-# Debian architecture name: arm64, armhf or amd64.
+# Debian architecture name: arm64 (CardputerZero, uConsole) or armhf.
 deb_arch() { dpkg --print-architecture; }
 
+# ZeroLink targets ARM devices only: the CardputerZero and the uConsole.
+is_arm() { case "$(deb_arch)" in arm64|armhf) return 0 ;; *) return 1 ;; esac; }
+
 check_os() {
+  is_arm || die "ZeroLink is for ARM devices (CardputerZero, uConsole); this machine is $(deb_arch)."
   if [[ -r /etc/os-release ]]; then
     # shellcheck disable=SC1091
     . /etc/os-release

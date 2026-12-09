@@ -4,7 +4,7 @@
 # On the CardputerZero the launcher runs apps as the logged-in user, and
 # ZeroLink draws on the framebuffer (group video) and reads the keypad (group
 # input) itself, so the device's users need both groups. Nothing is changed
-# on other machines. The rest of the setup (audio, serial, GPIO, the CM108
+# on the uConsole. The rest of the setup (audio, serial, GPIO, the CM108
 # udev rule) is ZeroLink's own Setup > Device permissions step.
 set -e
 

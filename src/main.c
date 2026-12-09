@@ -118,7 +118,7 @@ static int run_ui(void *unused)
 
 /* The CardputerZero launcher starts apps with the LCD framebuffer and no
  * terminal: draw on the framebuffer ourselves. Anywhere with a terminal
- * (SSH, a desktop, the uConsole, the Linux console) use it as it is. */
+ * (SSH, the uConsole, the Linux console) use it as it is. */
 static int want_framebuffer(int force)
 {
     if (force) return force > 0;

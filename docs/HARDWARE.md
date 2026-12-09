@@ -13,7 +13,7 @@ in May 2026:
 What ZeroLink assumes from this:
 
 - **arm64 Debian 13 (trixie)**, which Raspberry Pi OS is based on. The
-  scripts also handle armhf.
+  scripts also handle armhf; other architectures (PCs) are not supported.
 - ZeroLink starts from the **launcher** and draws on the LCD framebuffer
   itself: 53×14 cells with Terminus 6×12 (default) or 40×10 with 8×16
   (**Settings → LCD font**). Over SSH it is a normal terminal app.
@@ -41,7 +41,7 @@ Layout** can pin either layout.
 | uConsole console, 12×24 font | 106×30 | nothing |
 | uConsole console, 16×32 font | 80×22 | nothing (large layout from 80×20) |
 | uConsole desktop terminal | the window size | below 80 columns (half a screen) it is the compact layout |
-| SSH / desktop terminal | the window size | nothing |
+| SSH | the window size | nothing |
 
 **How the CardputerZero picks a screen** (the same rules as QSO-Zero):
 

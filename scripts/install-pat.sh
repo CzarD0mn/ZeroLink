@@ -17,7 +17,7 @@ fi
 
 arch=$(deb_arch)
 case "$arch" in
-  arm64|armhf|amd64|i386) ;;
+  arm64|armhf) ;;
   *) die "No Pat .deb for architecture '$arch'." ;;
 esac
 

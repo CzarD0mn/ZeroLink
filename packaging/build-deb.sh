@@ -7,11 +7,14 @@
 #
 #   --out DIR      where the .deb goes (default: dist/)
 #   --offline      skip the store's online policy scripts (test builds only)
-#   --no-valgrind  skip valgrind (test builds; in CI, the amd64 job runs it)
+#   --no-valgrind  skip valgrind (test builds only)
 #
 # Debian orders these test < rc < release, so a release candidate replaces a
 # test build and the release replaces its candidates. The base version is
 # VERSION in the Makefile (and "version" in app-builder.json).
+#
+# ZeroLink targets ARM devices only (the CardputerZero and the uConsole), so
+# packages are arm64 and are built on an arm64 Debian 13 machine.
 #
 # The gate. Any failure stops here and no .deb is written:
 #   1. rc / release: a clean git tree, so the package is exactly one commit
@@ -32,7 +35,7 @@ cd "$root"
 if [[ -t 1 ]]; then _g=$'\e[1;32m'; _r=$'\e[1;31m'; _n=$'\e[0m'; else _g=""; _r=""; _n=""; fi
 say()  { printf '%s==>%s %s\n' "$_g" "$_n" "$*"; }
 fail() { printf '%sxx%s  %s\n    No package was built.\n' "$_r" "$_n" "$*" >&2; exit 1; }
-usage() { sed -n '2,25p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,29p' "$0"; exit "${1:-0}"; }
 
 channel="${1:-}"; [[ $# -gt 0 ]] && shift
 case "$channel" in
@@ -55,10 +58,11 @@ while [[ $# -gt 0 ]]; do
 done
 if [[ $channel != test ]]; then
   [[ $offline -eq 0 ]] || fail "--offline is for test builds: a $channel must pass the store's own checks"
-  if [[ $novg -eq 1 && "${CI:-}" != true ]]; then
-    fail "--no-valgrind is for test builds (CI runs valgrind in its amd64 job)"
-  fi
+  [[ $novg -eq 0 ]] || fail "--no-valgrind is for test builds: a $channel must pass valgrind"
 fi
+
+arch=$(dpkg --print-architecture 2>/dev/null || echo unknown)
+[[ $arch == arm64 ]] || fail "packages are arm64 only (CardputerZero, uConsole); this machine is $arch. Build on the device or another arm64 Debian 13 machine."
 
 for t in make cc pkg-config dpkg-deb dpkg-shlibdeps python3 shellcheck; do
   command -v "$t" >/dev/null || fail "$t is needed (sudo apt install build-essential pkg-config dpkg-dev shellcheck python3)"
@@ -97,7 +101,6 @@ case "$channel" in
     fi
     ;;
 esac
-arch=$(dpkg --print-architecture)
 name="zerolink_${debver}_${arch}.deb"
 say "Building $name ($channel) from ${commit}${dirty:+ with uncommitted changes}"
 
@@ -193,7 +196,6 @@ say "[7/7] CardputerZero store checks"
 sc=(python3 packaging/store-check.py "$work/$name")
 [[ $offline -eq 1 ]] && sc+=(--offline)
 [[ $channel != test ]] && sc+=(--require-online)
-[[ $arch == arm64 ]] || sc+=(--not-for-store)
 if ! "${sc[@]}" >"$work/store.log" 2>&1; then
   cat "$work/store.log"; fail "the package does not meet the store's rules"
 fi

@@ -1,5 +1,5 @@
 /* A throwaway sandbox with sample settings and mail, for trying the UI
- * on a desktop or for screenshots, without touching real Pat data. */
+ * over SSH or for screenshots, without touching real Pat data. */
 #ifndef ZL_DEMO_H
 #define ZL_DEMO_H
 

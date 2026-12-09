@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build and install ZeroLink on the CardputerZero (Debian 13 "trixie"),
-# or any Debian/Raspberry Pi OS machine (uConsole, desktop, ...).
+# Build and install ZeroLink on the CardputerZero (Debian 13 "trixie") or the
+# uConsole. ZeroLink is for ARM devices only (arm64, or armhf).
 #
 #   sudo ./install.sh              build, then install to /usr/local
 #   sudo ./install.sh --all        also install Pat + all modems (= Setup > Install everything)
@@ -16,7 +16,7 @@
 #
 # On the CardputerZero (detected by its launcher or keypad keymap) this also
 # adds the launcher entry, the console fonts the framebuffer mode draws
-# with, and the video/input groups; other machines get none of that.
+# with, and the video/input groups; the uConsole gets none of that.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -44,6 +44,14 @@ if [[ $mode == install ]] && dpkg-query -W -f='${Status}' zerolink 2>/dev/null |
   echo "Install a newer .deb instead (make deb), or remove the package first: sudo apt remove zerolink" >&2
   exit 1
 fi
+
+case "$(dpkg --print-architecture 2>/dev/null)" in
+  arm64|armhf) ;;
+  *) [[ $mode == uninstall ]] || {
+       echo "ZeroLink is for ARM devices (CardputerZero, uConsole); this machine is $(dpkg --print-architecture 2>/dev/null || uname -m)." >&2
+       exit 1
+     } ;;
+esac
 
 if [[ $mode == uninstall ]]; then
   make -C "$here" PREFIX="$prefix" uninstall

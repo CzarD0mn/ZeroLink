@@ -1,9 +1,10 @@
 # Packaging and the CardputerZero store
 
 ZeroLink ships as one Debian package, `zerolink`, built by
-`packaging/build-deb.sh`. The same `.deb` installs on the CardputerZero (from
-a file, a GitHub release or the CardputerZero AppStore) and on other Debian
-13 machines.
+`packaging/build-deb.sh`. The same arm64 `.deb` installs on the CardputerZero
+(from a file, a GitHub release or the CardputerZero AppStore) and on the
+uConsole (Debian 13). ZeroLink is for these ARM devices only: there are no
+packages for other architectures, and `build-deb.sh` refuses to run on one.
 
 ## The rule: no package without a clean test run
 
@@ -29,9 +30,9 @@ If anything fails, it stops and writes nothing:
    - A release candidate or release must pass them online.
 
 Only a test build may skip a step: `--offline` skips 7's online part, and
-`--no-valgrind` skips 5. The CI's arm64 job also skips valgrind, which can't
-run under QEMU; it starts only after the amd64 job has passed valgrind on the
-same commit. Each `.deb` comes with a `.sha256` and a `.build-info.txt`
+`--no-valgrind` skips 5. Packages are arm64 only: `build-deb.sh` runs on the
+CardputerZero, the uConsole or another arm64 Debian 13 machine (GitHub's
+arm64 runner), and refuses anything else. Each `.deb` comes with a `.sha256` and a `.build-info.txt`
 recording what passed.
 
 ## Channels and versions
@@ -47,8 +48,8 @@ a test build and the release replaces the candidates. The base version is
 `VERSION` in the Makefile; `"version"` in `app-builder.json` must match it,
 and the build checks that.
 
-Building needs Debian 13 (on the CardputerZero itself, or any trixie
-machine; the package's architecture is the machine's):
+Building needs arm64 Debian 13: the CardputerZero or uConsole itself, or
+another arm64 trixie machine:
 
 ```sh
 sudo apt install build-essential pkg-config dpkg-dev libncurses-dev libcjson-dev \
@@ -87,12 +88,13 @@ Pat's mailbox stay.
 
 | Event | Result |
 |---|---|
-| push to a branch, pull request | test builds for amd64 and arm64, as run artifacts |
-| tag `v0.2.0-rc1` | release candidate `0.2.0~rc1`, a GitHub **pre-release** with both `.deb`s |
+| push to a branch, pull request | an arm64 test build, as a run artifact |
+| tag `v0.2.0-rc1` | release candidate `0.2.0~rc1`, a GitHub **pre-release** with the `.deb` |
 | tag `v0.2.0` | release `0.2.0`, a **draft** GitHub release (publish it by hand) |
 
-- Both packages are built in Debian 13 containers: amd64 natively, arm64
-  under QEMU.
+- The package is built natively on GitHub's arm64 runner
+  (`ubuntu-24.04-arm`, available to private repositories), in a Debian 13
+  container, with every check including valgrind.
 - A tag must match `VERSION` in the Makefile, or the run fails.
 - The repository is private, so its artifacts and releases are downloadable
   only by people with access to it.

@@ -9,7 +9,7 @@
  * Plugging in or removing a monitor is noticed within two seconds and the
  * UI re-lays out for the new size, the way QSO-Zero switches layouts.
  *
- * Everywhere else (SSH, a desktop terminal, the uConsole) this is not used. */
+ * Everywhere else (SSH, the uConsole's console or terminal) this is not used. */
 #ifndef ZL_FBTERM_H
 #define ZL_FBTERM_H
 

@@ -2,8 +2,9 @@
 
 A pocket Winlink client for the **M5Stack CardputerZero** (Raspberry Pi CM0,
 1.9" 320×170 LCD, 46-key keyboard) running **Debian 13 "trixie"**. It scales
-up to bigger screens too: an HDMI monitor on the CardputerZero, or another
-cyberdeck such as the **ClockworkPi uConsole** (Raspberry Pi CM4/CM5).
+up to bigger screens too: an HDMI monitor on the CardputerZero, or the
+**ClockworkPi uConsole** (Raspberry Pi CM4/CM5). ZeroLink is for these ARM
+devices only: the package is arm64, and the installers refuse other machines.
 
 ZeroLink sends and receives Winlink email over amateur radio. It is a small
 terminal UI written in C on top of **[Pat](https://getpat.io)**, the
@@ -99,12 +100,11 @@ fails unless that Hamlib has the **QRP Labs QMX (2057)** and **Xiegu X6200
    is added. Backports packages install only when asked for, so nothing else
    on the system is upgraded from there.
 2. Newer Debian: the normal archive (forky and sid have 4.7.2).
-3. If no repository has it (Debian 12, Ubuntu, ...): the pinned release
+3. If no repository has it (an older Debian or Raspberry Pi OS): the pinned release
    (`HAMLIB_VERSION`, URL and SHA-256 in `scripts/versions.env`) is built
    into `/opt/zerolink/hamlib-4.7.2` and its tools linked into
    `/usr/local/bin`. That copy keeps its own libhamlib, so Debian's (which
-   Dire Wolf uses) is untouched. Expect 30+ minutes on a CM0 (90 s on a
-   4-core x86 machine). `scripts/install-hamlib.sh --remove-source` takes it
+   Dire Wolf uses) is untouched. Expect 30+ minutes on a CM0. `scripts/install-hamlib.sh --remove-source` takes it
    out again; `--source` builds it even when apt has a good one.
 
 The Setup row and `zerolink doctor` show the installed version and whether it
@@ -158,8 +158,8 @@ Measured in a 53×14 terminal, against the earlier Python version:
 | CPU while idle | **< 0.1 ms/s** (unmeasurable) | 2 ms/s |
 | Installed size | 162 KB binary | 110 KB of source + the Python runtime |
 
-(x86-64 container figures; on the CM0 expect slower times. The relative
-difference should be similar.)
+(Measured in the development container; on the CM0 expect slower times.
+The relative difference should be similar.)
 
 ## Screen sizes and external displays
 
@@ -169,7 +169,7 @@ size changes:
 | Screen | Layout |
 |--------|--------|
 | 40×10 (LCD, 8×16 font) or 53×14 (LCD, 6×12 font) | **Compact**: title row, one list or page, key-hint row |
-| 80×20 and larger (HDMI, uConsole, SSH, desktop) | **Large**: a status sidebar (station, mail counts, modem states, display), and split panes: folder list + message preview, compose form + body, session transcript + modem log |
+| 80×20 and larger (HDMI, uConsole, SSH) | **Large**: a status sidebar (station, mail counts, modem states, display), and split panes: folder list + message preview, compose form + body, session transcript + modem log |
 
 **Settings → Layout** forces `compact` or `large` instead of `auto`.
 
@@ -197,12 +197,12 @@ reads the keyboard directly, the same way QSO-Zero does:
 Over SSH, or on the Linux console, ZeroLink runs as a normal terminal app.
 `zerolink --fb` forces framebuffer mode and `zerolink --tty` terminal mode.
 
-**uConsole and other desktops.** Install the same way. `make install` adds a
+**uConsole.** Install the same way. `make install` adds a
 `ZeroLink` entry to the desktop's application menu (it opens in a terminal),
 and in a terminal window ZeroLink just follows the window size. The `.deb`
 (Debian 13 / trixie images) has no menu entry; run `zerolink` in a terminal.
 See docs/HARDWARE.md for the uConsole's console and panel sizes. None of the
-CardputerZero handling above is installed or used on other machines.
+CardputerZero handling above is installed or used on the uConsole.
 
 ## Install
 
@@ -374,7 +374,8 @@ docs/               hardware and interoperability notes
 
 ## Status
 
-Verified in a cloud container (x86-64, not on the CardputerZero yet):
+Verified without the hardware, in a development container and an arm64
+Debian 13 system (not on the CardputerZero or uConsole yet):
 
 - The helper scripts install Pat 1.1.0, ardopcf 1.0.4.1.3, Mercury v1.9.27,
   Dire Wolf 1.7 and Hamlib. Running them again is safe.
@@ -395,9 +396,9 @@ Verified in a cloud container (x86-64, not on the CardputerZero yet):
   rigctld, and the device scan against a fake QMX + Digirig.
 - `install-hamlib.sh --latest` on Debian 13 (a trixie chroot): adds
   trixie-backports and upgrades Hamlib 4.6.2 to 4.7.2-1~bpo13+1 with the
-  QMX and X6200 models; Dire Wolf 1.7 from trixie still runs against it. On
-  Ubuntu 24.04 (Hamlib 4.5.5 only) it builds the pinned 4.7.2 release
-  instead, checksum checked, and `zerolink install hamlib-latest` runs it.
+  QMX and X6200 models; Dire Wolf 1.7 from trixie still runs against it. Where no
+  repository has 4.7.2 it builds the pinned release instead, checksum
+  checked, and `zerolink install hamlib-latest` runs it.
 - 352 unit-test checks pass. Valgrind shows no memory errors and no leaks
   in the tests or in a scripted tour of every screen.
 
