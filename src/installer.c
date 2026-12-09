@@ -1,11 +1,13 @@
 #define _GNU_SOURCE
 #include "installer.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "paths.h"
@@ -41,6 +43,11 @@ int component_installed(int i)
     return p != NULL;
 }
 
+void install_log_path(const char *what, char *out, size_t n)
+{
+    snprintf(out, n, "%s/install-%s.log", path_log_dir(), what && *what ? what : "all");
+}
+
 int install_run(const char *const keys[], int nkeys)
 {
     strv a;
@@ -67,24 +74,70 @@ int install_run(const char *const keys[], int nkeys)
         for (int i = 0; i < nkeys; i++)
             if (strcmp(keys[i], "all") != 0) sv_push(&a, keys[i]);
     }
+    /* Everything the script prints goes to the screen and to
+     * logs/install-<component>.log, so a failed build can be looked at
+     * (and sent along with `zerolink report`) afterwards. */
+    char logp[ZL_PATH];
+    install_log_path(nkeys == 1 ? keys[0] : "all", logp, sizeof logp);
+    mkdirs(path_log_dir(), 0755);
+    FILE *lf = fopen(logp, "w");
     char *cmd = sv_shell_join(&a);
     printf("\n$ %s\n\n", cmd);
     fflush(stdout);
+    if (lf) {
+        char when[32];
+        time_t now = time(NULL);
+        strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S %Z", localtime(&now));
+        fprintf(lf, "# ZeroLink %s, %s\n$ %s\n\n", ZL_VERSION, when, cmd);
+        fflush(lf);
+    }
     free(cmd);
+    int pfd[2] = {-1, -1};
+    if (lf && pipe(pfd) < 0) pfd[0] = pfd[1] = -1;
     pid_t pid = fork();
     int rc = 127;
     if (pid == 0) {
         signal(SIGINT, SIG_DFL);
         signal(SIGPIPE, SIG_DFL);
+        if (pfd[1] >= 0) { /* stdin stays the terminal: sudo can still ask */
+            dup2(pfd[1], 1);
+            dup2(pfd[1], 2);
+            close(pfd[0]);
+            close(pfd[1]);
+        }
         execvp(a.v[0], a.v);
         perror(a.v[0]);
         _exit(127);
     } else if (pid > 0) {
         /* The script owns Ctrl-C while it runs. */
         void (*old)(int) = signal(SIGINT, SIG_IGN);
+        if (pfd[0] >= 0) {
+            close(pfd[1]);
+            char buf[4096];
+            ssize_t r;
+            while ((r = read(pfd[0], buf, sizeof buf)) != 0) {
+                if (r < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                fwrite(buf, 1, (size_t)r, stdout);
+                fflush(stdout);
+                fwrite(buf, 1, (size_t)r, lf);
+                fflush(lf);
+            }
+            close(pfd[0]);
+        }
         int st;
         if (waitpid(pid, &st, 0) == pid) rc = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
         signal(SIGINT, old);
+    } else if (pfd[0] >= 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+    }
+    if (lf) {
+        fprintf(lf, "\n# exit status %d\n", rc);
+        fclose(lf);
+        if (rc != 0) printf("\nThe full output is in %s\n(`zerolink report` collects it with the other logs.)\n", logp);
     }
     sv_free(&a);
     return rc;

@@ -90,9 +90,24 @@ make_jobs() {
 warn_low_memory() {
   local mem swap; mem=$(mem_total_mb); swap=$(swap_total_mb)
   if (( mem < 1024 && mem + swap < 1024 )); then
-    warn "Only ${mem} MB RAM and ${swap} MB swap. Large builds may fail; consider"
-    warn "enlarging swap first (e.g. CONF_SWAPSIZE=1024 in /etc/dphys-swapfile)."
+    warn "Only ${mem} MB RAM and ${swap} MB swap. Large builds may run out of memory;"
+    warn "if this one does, the message at the end says how to add swap."
   fi
+}
+
+# After a failed build: say whether the kernel killed the compiler for lack
+# of memory (the usual cause on a 512 MB CardputerZero), then fail.
+build_failed() {
+  local what="$1"
+  warn "Building $what failed."
+  if dmesg 2>/dev/null | tail -n 200 | grep -qiE 'out of memory|oom-kill|killed process'; then
+    warn "The kernel ran out of memory and killed the compiler ($(mem_total_mb) MB RAM,"
+    warn "$(swap_total_mb) MB swap). Add a temporary swap file and run the install again:"
+    warn "  sudo fallocate -l 1G /var/tmp/zerolink.swap && sudo chmod 600 /var/tmp/zerolink.swap"
+    warn "  sudo mkswap /var/tmp/zerolink.swap && sudo swapon /var/tmp/zerolink.swap"
+    warn "(afterwards: sudo swapoff /var/tmp/zerolink.swap && sudo rm /var/tmp/zerolink.swap)"
+  fi
+  die "See the output above (also kept in ~/.local/state/zerolink/logs/)."
 }
 
 # Fresh shallow checkout of a tag/branch into $ZL_BUILD_DIR/<name>.

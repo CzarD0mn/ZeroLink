@@ -23,7 +23,7 @@ warn_low_memory
 src=$(git_checkout "$MERCURY_REPO" "$MERCURY_REF" mercury)
 jobs=$(make_jobs)
 say "Building Mercury $MERCURY_REF (make -j$jobs). This is slow on a CM0; be patient."
-make -C "$src" -j"$jobs"
+make -C "$src" -j"$jobs" || build_failed "Mercury $MERCURY_REF"
 make -C "$src" install prefix="$ZL_PREFIX"
 
 add_user_to_groups "$(target_user)" audio dialout plugdev gpio

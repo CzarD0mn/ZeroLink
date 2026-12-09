@@ -98,6 +98,23 @@ static void set_str(cJSON *p, const char *k, const char *v) { set(p, k, cJSON_Cr
 static void set_num(cJSON *p, const char *k, long v) { set(p, k, cJSON_CreateNumber((double)v)); }
 static void set_bool(cJSON *p, const char *k, int v) { set(p, k, cJSON_CreateBool(v)); }
 
+int connect_tries(const config_t *c)
+{
+    long t = cfg_int(c, "connect.tries", 10);
+    return t < 1 ? 1 : t > CONNECT_TRIES_MAX ? CONNECT_TRIES_MAX : (int)t;
+}
+
+int connect_time_limit(const config_t *c, int transport)
+{
+    return transport == TR_MERCURY ? connect_tries(c) * MERCURY_TRY_SECONDS : 0;
+}
+
+int pat_line_connected(const char *line)
+{
+    const char *p = strcasestr(line, "connected to ");
+    return p && (p == line || (p[-1] != 's' && p[-1] != 'S')); /* not "disconnected" */
+}
+
 void pat_apply_settings(cJSON *pat, const config_t *c)
 {
     char buf[64], loc[16];
@@ -127,6 +144,7 @@ void pat_apply_settings(cJSON *pat, const config_t *c)
         set_bool(bw, "Forced", 0);
     }
     set_num(bw, "Max", cfg_int(c, "ardop.bandwidth", 500));
+    set_num(ardop, "connect_requests", connect_tries(c));
     set_str(ardop, "rig", rig);
     set_bool(ardop, "ptt_ctrl", pat_keys_ptt); /* ardopcf has no CAT PTT here */
 

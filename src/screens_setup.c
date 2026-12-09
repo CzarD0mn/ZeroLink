@@ -3,8 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "desktop.h"
 #include "devices.h"
 #include "installer.h"
+#include "mixer.h"
 #include "modems.h"
 #include "radios.h"
 #include "kbd.h"
@@ -312,6 +314,27 @@ static void pick_int(const char *key, const char *title, const long *opts, int n
     }
 }
 
+void edit_connect_tries(void)
+{
+    static const int o[] = {1, 2, 3, 5, 8, 10, 12, 15, 20, 25, 30};
+    enum { N = sizeof o / sizeof *o };
+    char *labels[N];
+    int cur = 0, now = connect_tries(&ZL.cfg);
+    for (int i = 0; i < N; i++) {
+        labels[i] = xasprintf("%2d%s", o[i], o[i] == 10 ? "  (default)" : "");
+        if (o[i] <= now) cur = i;
+    }
+    int c = ui_choose("Connect tries", (const char *const *)labels, N, cur);
+    for (int i = 0; i < N; i++) free(labels[i]);
+    if (c >= 0) {
+        cfg_set_int(&ZL.cfg, "connect.tries", o[c]);
+        changed();
+    }
+}
+
+static void v_tries(screen_t *s, char *b, size_t n) { (void)s; snprintf(b, n, "%d", connect_tries(&ZL.cfg)); }
+static void e_tries(screen_t *s) { (void)s; edit_connect_tries(); }
+
 static int ptt_in(const char *a, const char *b, const char *c)
 {
     const char *m = cfg_str(&ZL.cfg, "ptt.method", "");
@@ -338,6 +361,133 @@ static void show_audio(char *b, size_t n, int capture)
 }
 static void v_in(screen_t *s, char *b, size_t n) { (void)s; show_audio(b, n, 1); }
 static void v_out(screen_t *s, char *b, size_t n) { (void)s; show_audio(b, n, 0); }
+static void v_profile(screen_t *s, char *b, size_t n)
+{
+    (void)s;
+    const char *p = profile_active(&ZL.cfg);
+    scopy(b, n, *p ? p : "(none)");
+}
+
+static void stop_modems_for_profile(void)
+{
+    int any = 0;
+    for (int i = 0; i < SVC_COUNT; i++) any |= ZL.svc[i] >= ST_STARTING;
+    if (!any || !ui_confirm("Modems are running with the old radio's settings. Stop them now?", "Profile")) return;
+    char m[160];
+    for (int i = 0; i < SVC_COUNT; i++)
+        if (ZL.svc[i] >= ST_STARTING) svc_stop(i, m, sizeof m);
+}
+
+static char *ask_profile_name(const char *title, const char *initial)
+{
+    for (;;) {
+        char *v = ui_prompt(title, initial, 0);
+        if (!v) return NULL;
+        char *t = str_trim(v);
+        if (!*t || strlen(t) > 40) {
+            free(v);
+            ui_message("1 to 40 characters.", title);
+            continue;
+        }
+        if (profile_exists(&ZL.cfg, t)) {
+            ui_message("There is already a profile with that name.", title);
+            free(v);
+            continue;
+        }
+        char *r = xstrdup(t);
+        free(v);
+        return r;
+    }
+}
+
+static void e_profile(screen_t *s)
+{
+    (void)s;
+    strv names;
+    sv_init(&names);
+    profile_names(&ZL.cfg, &names);
+    const char *act = profile_active(&ZL.cfg);
+    int n = names.n, cur = 0;
+    char **labels = xcalloc((size_t)n + 1, sizeof(char *));
+    for (int i = 0; i < n; i++) {
+        labels[i] = xasprintf("%s%s", names.v[i], !strcmp(names.v[i], act) ? "  (in use)" : "");
+        if (!strcmp(names.v[i], act)) cur = i;
+    }
+    labels[n] = xstrdup("+ Save current radio settings as...");
+    int c = ui_choose("Radio profiles", (const char *const *)labels, n + 1, n ? cur : 0);
+    for (int i = 0; i <= n; i++) free(labels[i]);
+    free(labels);
+    if (c == n) {
+        const radio_t *r = cfg_radio(&ZL.cfg);
+        char *name = ask_profile_name("Profile name", r ? r->name : "");
+        if (name && profile_save_as(&ZL.cfg, name) == 0) {
+            changed();
+            ui_notify("Saved profile %s", name);
+        }
+        free(name);
+    } else if (c >= 0) {
+        char name[64];
+        scopy(name, sizeof name, names.v[c]);
+        static const char *const acts[] = {"Use this radio", "Rename", "Delete"};
+        int a = ui_choose(name, acts, 3, 0);
+        if (a == 0) {
+            profile_use(&ZL.cfg, name);
+            changed();
+            stop_modems_for_profile();
+            zl_refresh();
+            ui_notify("Using %s", name);
+        } else if (a == 1) {
+            char *to = ask_profile_name("New name", name);
+            if (to && profile_rename(&ZL.cfg, name, to) == 0) changed();
+            free(to);
+        } else if (a == 2) {
+            char *q = xasprintf("Delete the profile %s? The current settings stay as they are.", name);
+            if (ui_confirm(q, "Profile") && profile_delete(&ZL.cfg, name) == 0) changed();
+            free(q);
+        }
+    }
+    sv_free(&names);
+}
+
+static int vis_menu(screen_t *s)
+{
+    (void)s;
+    return desktop_session() || desktop_entry_present();
+}
+static void v_menu(screen_t *s, char *b, size_t n)
+{
+    (void)s;
+    char p[ZL_PATH];
+    desktop_entry_path(p, sizeof p);
+    scopy(b, n, is_file(p) ? "added" : desktop_entry_present() ? "system-wide" : "not added");
+}
+static void e_menu(screen_t *s)
+{
+    (void)s;
+    char p[ZL_PATH], m[ZL_PATH + 64];
+    desktop_entry_path(p, sizeof p);
+    int have = is_file(p);
+    if (!ui_confirm(have ? "Remove ZeroLink from the desktop's application menu?"
+                         : "Add ZeroLink to the desktop's application menu (opens in a terminal window)?",
+                    "Menu entry"))
+        return;
+    if (have) desktop_entry_remove(m, sizeof m);
+    else desktop_entry_install(m, sizeof m);
+    cfg_set_bool(&ZL.cfg, "ui.desktop_offered", 1);
+    cfg_save(&ZL.cfg);
+    ui_message(m, "Menu entry");
+}
+
+static void show_level(char *b, size_t n, int capture)
+{
+    int l = cfg_level(&ZL.cfg, capture);
+    if (l == LEVEL_UNSET) scopy(b, n, "card's own");
+    else snprintf(b, n, "%d%%", l);
+}
+static void v_inlvl(screen_t *s, char *b, size_t n) { (void)s; show_level(b, n, 1); }
+static void v_outlvl(screen_t *s, char *b, size_t n) { (void)s; show_level(b, n, 0); }
+static void e_inlvl(screen_t *s) { (void)s; ui_push(levels_new(1)); }
+static void e_outlvl(screen_t *s) { (void)s; ui_push(levels_new(0)); }
 static void v_scan(screen_t *s, char *b, size_t n)
 {
     (void)s;
@@ -767,8 +917,11 @@ static const field_t SETTINGS_FIELDS[] = {
     {"Callsign", v_call, e_call, NULL},
     {"Grid", v_grid, e_grid, NULL},
     {"Password", v_pw, e_pw, NULL},
+    {"Profile", v_profile, e_profile, NULL},
     {"Audio in", v_in, e_in, NULL},
     {"Audio out", v_out, e_out, NULL},
+    {"In level", v_inlvl, e_inlvl, NULL},
+    {"Out level", v_outlvl, e_outlvl, NULL},
     {"Audio scan", v_scan, e_scan, NULL},
     {"PTT", v_ptt, e_ptt, NULL},
     {"PTT dev", v_pttdev, e_pttdev, vis_ptt_dev},
@@ -782,10 +935,12 @@ static const field_t SETTINGS_FIELDS[] = {
     {"ARDOP bw", v_ardbw, e_ardbw, NULL},
     {"Mercury bw", v_merbw, e_merbw, NULL},
     {"AX.25 baud", v_ax25, e_ax25, NULL},
+    {"Connect tries", v_tries, e_tries, NULL},
     {"Layout", v_layout, e_layout, NULL},
     {"LCD font", v_lcdfont, e_lcdfont, on_cardputer},
     {"Monitor font", v_monfont, e_monfont, on_cardputer},
     {"Stop on exit", v_stop, e_stop, NULL},
+    {"Menu entry", v_menu, e_menu, vis_menu},
     {"Advanced", v_adv, e_adv, NULL},
 };
 #define NSETTINGS ((int)(sizeof SETTINGS_FIELDS / sizeof SETTINGS_FIELDS[0]))

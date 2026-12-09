@@ -26,12 +26,15 @@
 #include "../src/font.h"
 #include "../src/installer.h"
 #include "../src/kbd.h"
+#include "../src/desktop.h"
 #include "../src/devices.h"
 #include "../src/radios.h"
 #include "../src/rigctl.h"
 #include "../src/mailbox.h"
+#include "../src/mixer.h"
 #include "../src/modems.h"
 #include "../src/pat.h"
+#include "../src/report.h"
 #include "../src/paths.h"
 #include "../src/sysinfo.h"
 #include "../src/util.h"
@@ -358,6 +361,10 @@ static void test_pat_settings(void)
     CHECK_STR(ostr(obj(pat, "agwpe"), "addr"), "localhost:8000");
     CHECK(!obj(obj(pat, "hamlib_rigs"), PAT_RIG_NAME));
     CHECK(cJSON_IsFalse(obj(obj(pat, "ardop"), "ptt_ctrl")));
+    CHECK(obj(obj(pat, "ardop"), "connect_requests")->valueint == 10);
+    cfg_set_int(&c, "connect.tries", 4);
+    pat_apply_settings(pat, &c);
+    CHECK(obj(obj(pat, "ardop"), "connect_requests")->valueint == 4);
     /* Keys ZeroLink does not manage are kept. */
     CHECK(cJSON_Compare(obj(pat, "connect_aliases"), obj(def, "connect_aliases"), 1));
 
@@ -386,6 +393,191 @@ static void test_pat_settings(void)
     cJSON_Delete(pat);
     cJSON_Delete(def);
     cfg_free(&c);
+}
+
+static void test_mixer(void)
+{
+    current = "mixer";
+    char *text = read_file("fixtures/amixer-cm108.txt", NULL);
+    CHECK(text != NULL);
+    if (!text) return;
+    mixctl_t *c;
+    int n = mixer_parse(text, &c);
+    free(text);
+    CHECK(n == 3);
+    if (n == 3) {
+        CHECK_STR(c[0].name, "Speaker");
+        CHECK(c[0].pvol && !c[0].cvol && c[0].ppct == 100);
+        CHECK_STR(c[1].name, "Mic");
+        CHECK(c[1].pvol && c[1].cvol && c[1].ppct == 0 && c[1].cpct == 100);
+        CHECK(c[2].agc && c[2].agc_on && !c[2].pvol);
+        CHECK(mixer_pick(c, n, 1) == 1); /* input: Mic's capture side */
+        CHECK(mixer_pick(c, n, 0) == 0); /* output: Speaker, never Mic's loopback */
+    }
+    free(c);
+
+    /* A codec with a common (both-way) volume and a plain capture control. */
+    n = mixer_parse("Simple mixer control 'PCM',1\n  Capabilities: volume volume-joined\n"
+                    "  Limits: 0 - 31\n  Mono: 20 [65%] [-5.50dB]\n"
+                    "Simple mixer control 'Capture',0\n  Capabilities: cvolume cswitch\n"
+                    "  Capture channels: Mono\n  Limits: Capture 0 - 63\n  Mono: Capture 10 [16%] [on]\n", &c);
+    CHECK(n == 2);
+    if (n == 2) {
+        CHECK(c[0].index == 1 && c[0].ppct == 65);
+        CHECK(c[1].cvol && !c[1].pvol && c[1].cpct == 16);
+        CHECK(mixer_pick(c, n, 1) == 1);
+        CHECK(mixer_pick(c, n, 0) == -1); /* PCM is both ways here: could be a loopback, leave it */
+    }
+    free(c);
+    CHECK(mixer_parse("", &c) == 0);
+    free(c);
+
+    char card[32];
+    mixer_card("plughw:CARD=Device,DEV=0", card, sizeof card);
+    CHECK_STR(card, "Device");
+    mixer_card("plughw:1,0", card, sizeof card);
+    CHECK_STR(card, "1");
+    mixer_card("hw:QMX", card, sizeof card);
+    CHECK_STR(card, "QMX");
+    mixer_card("default", card, sizeof card);
+    CHECK_STR(card, "");
+
+    config_t cfg;
+    test_cfg(&cfg, "vox");
+    CHECK(cfg_level(&cfg, 1) == LEVEL_UNSET && cfg_level(&cfg, 0) == LEVEL_UNSET);
+    cfg_set_int(&cfg, "audio.in_level", 140);
+    CHECK(cfg_level(&cfg, 1) == 100);
+    cfg_free(&cfg);
+
+    CHECK(peak_dbfs(32767) == 0);
+    CHECK(peak_dbfs(16384) == -6);
+    CHECK(peak_dbfs(3277) == -20);
+    CHECK(peak_dbfs(0) == -99);
+    meter_t m;
+    memset(&m, 0, sizeof m);
+    short s[] = {100, -32768, 2000, 32767, -5};
+    meter_feed(&m, s, 5);
+    CHECK(m.peak == 32768 && m.clips == 2);
+}
+
+static void test_profiles(void)
+{
+    current = "profiles";
+    config_t c;
+    test_cfg(&c, "vox");
+    char path[ZL_PATH];
+    snprintf(path, sizeof path, "%s/profiles.json", sandbox);
+    scopy(c.path, sizeof c.path, path);
+    strv n;
+    sv_init(&n);
+    CHECK(profile_names(&c, &n) == 0);
+    CHECK_STR(profile_active(&c), "");
+
+    /* A QMX on VOX, saved; then a Digirig with CM108 PTT. */
+    cfg_set_str(&c, "audio.capture", "plughw:CARD=QMX,DEV=0");
+    cfg_set_int(&c, "audio.in_level", 40);
+    cfg_set_int(&c, "connect.tries", 5);
+    CHECK(profile_save_as(&c, "QMX") == 0);
+    CHECK_STR(profile_active(&c), "QMX");
+    CHECK(profile_save_as(&c, "") < 0);
+
+    cfg_set_str(&c, "audio.capture", "plughw:CARD=Device,DEV=0");
+    cfg_set_int(&c, "audio.in_level", 25);
+    cfg_set_str(&c, "ptt.method", "cm108");
+    cfg_set_int(&c, "ardop.bandwidth", 2000);
+    cfg_set_str(&c, "station.callsign", "K1ABC");
+    CHECK(profile_save_as(&c, "Digirig") == 0);
+
+    CHECK(profile_use(&c, "QMX") == 0);
+    CHECK_STR(cfg_str(&c, "audio.capture", ""), "plughw:CARD=QMX,DEV=0");
+    CHECK(cfg_int(&c, "audio.in_level", 0) == 40);
+    CHECK_STR(cfg_str(&c, "ptt.method", ""), "vox");
+    CHECK(cfg_int(&c, "ardop.bandwidth", 0) == 500);
+    CHECK(cfg_int(&c, "connect.tries", 0) == 5);
+    CHECK_STR(cfg_callsign(&c), "K1ABC"); /* the station's, not the radio's */
+    CHECK(profile_use(&c, "nope") < 0);
+
+    /* Saving updates the active profile. */
+    cfg_set_int(&c, "audio.in_level", 35);
+    CHECK(cfg_save(&c) == 0);
+    CHECK(profile_use(&c, "Digirig") == 0);
+    CHECK(cfg_int(&c, "audio.in_level", 0) == 25);
+    CHECK_STR(cfg_str(&c, "ptt.method", ""), "cm108");
+    CHECK(profile_use(&c, "QMX") == 0);
+    CHECK(cfg_int(&c, "audio.in_level", 0) == 35);
+
+    /* An older profile without a key leaves the current value. */
+    cJSON_DeleteItemFromObject(cJSON_GetObjectItem(cfg_node(&c, "profiles"), "Digirig"), "connect");
+    CHECK(profile_use(&c, "Digirig") == 0);
+    CHECK(cfg_int(&c, "connect.tries", 0) == 5);
+
+    CHECK(profile_rename(&c, "Digirig", "QMX") < 0); /* taken */
+    CHECK(profile_rename(&c, "Digirig", "IC-705") == 0);
+    CHECK_STR(profile_active(&c), "IC-705");
+    CHECK(profile_exists(&c, "IC-705") && !profile_exists(&c, "Digirig"));
+    CHECK(profile_names(&c, &n) == 2);
+    sv_free(&n);
+    CHECK(profile_delete(&c, "IC-705") == 0);
+    CHECK_STR(profile_active(&c), "");
+    CHECK(profile_delete(&c, "IC-705") < 0);
+
+    /* It survives a reload. */
+    CHECK(cfg_save(&c) == 0);
+    config_t again;
+    CHECK(cfg_load(&again, path) == 0);
+    CHECK(profile_exists(&again, "QMX") && !profile_exists(&again, "IC-705"));
+    cfg_free(&again);
+    cfg_free(&c);
+}
+
+static void test_desktop(void)
+{
+    current = "desktop entry";
+    char *t = desktop_entry_text("/usr/bin/zerolink", "/usr/share/zerolink/zerolink.png");
+    CONTAINS(t, "[Desktop Entry]\nType=Application\n");
+    CONTAINS(t, "\nExec=/usr/bin/zerolink\n");
+    CONTAINS(t, "\nTerminal=true\n");
+    CONTAINS(t, "\nIcon=/usr/share/zerolink/zerolink.png\n");
+    free(t);
+    t = desktop_entry_text("/home/k1abc/my apps/zerolink", "mail-send-receive");
+    CONTAINS(t, "\nExec=\"/home/k1abc/my apps/zerolink\"\n");
+    free(t);
+
+    char p[ZL_PATH], want[ZL_PATH];
+    desktop_entry_path(p, sizeof p);
+    snprintf(want, sizeof want, "%s/applications/zerolink.desktop", getenv("XDG_DATA_HOME"));
+    CHECK_STR(p, want);
+    char m[ZL_PATH + 64];
+    CHECK(desktop_entry_install(m, sizeof m) == 0);
+    char *f = read_file(p, NULL);
+    CHECK(f != NULL);
+    if (f) CONTAINS(f, "Exec=");
+    free(f);
+    CHECK(desktop_entry_present());
+    CHECK(desktop_entry_remove(m, sizeof m) == 0 && !is_file(p));
+}
+
+static void test_connect_tries(void)
+{
+    current = "connect tries";
+    config_t c;
+    test_cfg(&c, "vox");
+    CHECK(connect_tries(&c) == 10);
+    CHECK(connect_time_limit(&c, TR_MERCURY) == 10 * MERCURY_TRY_SECONDS);
+    CHECK(connect_time_limit(&c, TR_ARDOP) == 0); /* Pat counts ARDOP's tries */
+    CHECK(connect_time_limit(&c, TR_AX25) == 0);  /* Dire Wolf's RETRY */
+    CHECK(connect_time_limit(&c, TR_TELNET) == 0);
+    cfg_set_int(&c, "connect.tries", 0);
+    CHECK(connect_tries(&c) == 1);
+    cfg_set_int(&c, "connect.tries", 500);
+    CHECK(connect_tries(&c) == CONNECT_TRIES_MAX);
+    cfg_free(&c);
+
+    CHECK(pat_line_connected("2026/12/09 01:02:03 Connected to K1ABC-10 (VARA HF)"));
+    CHECK(pat_line_connected("Connected to K1ABC-10 (ardop)"));
+    CHECK(!pat_line_connected("2026/12/09 01:02:03 Disconnected from K1ABC-10"));
+    CHECK(!pat_line_connected("Connecting to K1ABC-10 (varahf)..."));
+    CHECK(!pat_line_connected("Unable to establish connection to remote: dial timeout"));
 }
 
 static void test_connect_urls(void)
@@ -539,6 +731,11 @@ static void test_generated_configs(void)
     CONTAINS(s, "PTT /dev/ttyUSB0 RTS");
     CONTAINS(s, "AGWPORT 8000");
     CONTAINS(s, "MODEM 1200");
+    CONTAINS(s, "RETRY 10\n");
+    free(s);
+    cfg_set_int(&c, "connect.tries", 3);
+    s = direwolf_conf(&c);
+    CONTAINS(s, "RETRY 3\n");
     free(s);
     cfg_set_str(&c, "ptt.method", "vox");
     s = direwolf_conf(&c);
@@ -1182,6 +1379,74 @@ static void test_sysinfo(void)
     free(text);
 }
 
+static void test_report(void)
+{
+    current = "report";
+    CHECK_STR(report_tail("a\nb\nc\n", 2), "b\nc\n");
+    CHECK_STR(report_tail("a\nb\nc", 2), "b\nc");
+    CHECK_STR(report_tail("a\nb\n", 5), "a\nb\n");
+    CHECK_STR(report_tail("", 3), "");
+
+    cJSON *j = cJSON_Parse("{\"mycall\":\"K1ABC\",\"secure_login_password\":\"s3cret\","
+                           "\"ax25\":{\"Password\":\"x\",\"port\":\"wl2k\"},\"empty_password\":\"\"}");
+    report_redact(j);
+    char *js = cJSON_PrintUnformatted(j);
+    CHECK(strstr(js, "s3cret") == NULL);
+    CONTAINS(js, "\"secure_login_password\":\"(hidden)\"");
+    CONTAINS(js, "\"Password\":\"(hidden)\"");
+    CONTAINS(js, "\"empty_password\":\"\"");
+    CONTAINS(js, "\"mycall\":\"K1ABC\"");
+    free(js);
+    cJSON_Delete(j);
+
+    /* An install's output is kept in logs/install-<component>.log. Only as
+     * root: otherwise install_run goes through sudo. */
+    if (geteuid() == 0) {
+        char dir[ZL_PATH], p[ZL_PATH];
+        snprintf(dir, sizeof dir, "%s/fake-scripts", sandbox);
+        mkdirs(dir, 0755);
+        int a = component_by_key("ardop");
+        CHECK(a >= 0);
+        snprintf(p, sizeof p, "%s/%s", dir, COMPONENTS[a].script);
+        const char *sh = "echo building ardopcf\necho 'cc: fatal error: Killed signal terminated program cc1' >&2\nexit 2\n";
+        write_file(p, sh, strlen(sh), 0755);
+        setenv("ZEROLINK_SCRIPTS", dir, 1);
+        paths_init();
+        const char *k[] = {"ardop"};
+        fflush(stdout);
+        int saved = dup(1), nul = open("/dev/null", O_WRONLY);
+        dup2(nul, 1);
+        int rc = install_run(k, 1);
+        fflush(stdout);
+        dup2(saved, 1);
+        close(saved);
+        close(nul);
+        CHECK(rc == 2);
+        install_log_path("ardop", p, sizeof p);
+        CONTAINS(p, "/logs/install-ardop.log");
+        char *log = read_file(p, NULL);
+        CHECK(log != NULL);
+        if (log) {
+            CONTAINS(log, "building ardopcf");
+            CONTAINS(log, "Killed signal");
+            CONTAINS(log, "# exit status 2");
+        }
+        free(log);
+        unsetenv("ZEROLINK_SCRIPTS");
+        paths_init();
+
+        config_t c;
+        test_cfg(&c, "");
+        char *r = report_build(&c, "doctor says hi\n");
+        CONTAINS(r, "doctor says hi");
+        CONTAINS(r, "install-ardop.log");
+        CONTAINS(r, "Killed signal");
+        CONTAINS(r, "===== device =====");
+        free(r);
+        cfg_free(&c);
+    }
+}
+
 int main(int argc, char **argv)
 {
     char *base = basename(argv[0]);
@@ -1216,6 +1481,10 @@ int main(int argc, char **argv)
     test_folders();
     test_pat_settings();
     test_connect_urls();
+    test_connect_tries();
+    test_mixer();
+    test_profiles();
+    test_desktop();
     test_rmslist();
     test_argv();
     test_generated_configs();
@@ -1230,6 +1499,7 @@ int main(int argc, char **argv)
     test_fbfile();
     test_service(self);
     test_rig();
+    test_report();
 
     char *rm[] = {"rm", "-rf", sandbox, NULL};
     char *out = NULL;

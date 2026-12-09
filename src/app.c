@@ -70,6 +70,10 @@ void zl_sidebar(WINDOW *w, int h, int wd)
     put(w, y++, 1, "Station", A(C_ACCENT, A_BOLD), wd - 2);
     snprintf(buf, sizeof buf, " %s %s", zl_call(), loc);
     put(w, y++, 1, buf, A_BOLD, wd - 2);
+    if (*profile_active(&ZL.cfg)) {
+        snprintf(buf, sizeof buf, " Radio: %s", profile_active(&ZL.cfg));
+        put(w, y++, 1, buf, A_NORMAL, wd - 2);
+    }
     y++;
     put(w, y++, 1, "Mail", A(C_ACCENT, A_BOLD), wd - 2);
     snprintf(buf, sizeof buf, " Inbox %d  Outbox %d", ZL.count_in, ZL.count_out);

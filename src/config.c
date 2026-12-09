@@ -23,15 +23,18 @@ const char *const PTT_HELP[PTT_COUNT] = {
 static const char DEFAULTS[] =
     "{"
     "\"station\": {\"callsign\": \"\", \"locator\": \"\"},"
-    "\"audio\": {\"capture\": \"auto\", \"playback\": \"auto\", \"scan\": \"usb\"},"
+    "\"audio\": {\"capture\": \"auto\", \"playback\": \"auto\", \"scan\": \"usb\","
+    "          \"in_level\": -1, \"out_level\": -1},"
     "\"ptt\": {\"method\": \"vox\", \"device\": \"/dev/ttyUSB0\", \"gpio_pin\": 17, \"cm108_gpio\": 3},"
     "\"rig\": {\"enabled\": false, \"radio\": \"\", \"model\": 1, \"device\": \"auto\", \"baud\": 0, \"port\": 4532,"
     "        \"data_mode\": true},"
     "\"ardop\": {\"port\": 8515, \"bandwidth\": 500, \"extra_args\": \"\"},"
     "\"mercury\": {\"port\": 8300, \"broadcast_port\": 8100, \"bandwidth\": 2300, \"extra_args\": \"\"},"
+    "\"connect\": {\"tries\": 10},"
     "\"ax25\": {\"modem\": 1200, \"agw_port\": 8000, \"kiss_port\": 8001, \"extra_args\": \"\"},"
     "\"ui\": {\"stop_modems_on_exit\": true, \"last_transport\": \"ardop\","
     "        \"layout\": \"auto\", \"lcd_font\": \"6x12\", \"monitor_font\": \"auto\"},"
+    "\"profile\": \"\", \"profiles\": {},"
     "\"last_target\": {},"
     "\"favorites\": []"
     "}";
@@ -79,8 +82,122 @@ int cfg_load(config_t *c, const char *path)
     return 0;
 }
 
+/* ---- station profiles ---------------------------------------------- */
+
+/* What a profile holds: the radio and its interface. The callsign, mail,
+ * favorites and display settings belong to the station, not the radio. */
+static const char *const PROFILE_KEYS[] = {"audio", "ptt", "rig", "ardop.bandwidth", "mercury.bandwidth",
+                                           "ax25.modem", "connect", NULL};
+
+const char *profile_active(const config_t *c) { return cfg_str(c, "profile", ""); }
+
+static cJSON *profiles(config_t *c)
+{
+    cJSON *p = cfg_node(c, "profiles");
+    if (!cJSON_IsObject(p)) {
+        cfg_set_node(c, "profiles", cJSON_CreateObject());
+        p = cfg_node(c, "profiles");
+    }
+    return p;
+}
+
+int profile_names(const config_t *c, strv *out)
+{
+    const cJSON *it, *p = cfg_node(c, "profiles");
+    cJSON_ArrayForEach(it, p) if (cJSON_IsObject(it) && it->string) sv_push(out, it->string);
+    return out->n;
+}
+
+int profile_exists(const config_t *c, const char *name)
+{
+    return cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(cfg_node(c, "profiles"), name));
+}
+
+static void snapshot_into(const config_t *c, const char *name)
+{
+    cJSON *snap = cJSON_CreateObject();
+    for (int i = 0; PROFILE_KEYS[i]; i++) {
+        const cJSON *v = cfg_node(c, PROFILE_KEYS[i]);
+        if (!v) continue;
+        /* "a.b" is kept as a nested object, like in the settings */
+        const char *dot = strchr(PROFILE_KEYS[i], '.');
+        if (!dot) {
+            cJSON_AddItemToObject(snap, PROFILE_KEYS[i], cJSON_Duplicate(v, 1));
+            continue;
+        }
+        char top[32];
+        snprintf(top, sizeof top, "%.*s", (int)(dot - PROFILE_KEYS[i]), PROFILE_KEYS[i]);
+        cJSON *o = cJSON_GetObjectItemCaseSensitive(snap, top);
+        if (!o) o = cJSON_AddObjectToObject(snap, top);
+        cJSON_AddItemToObject(o, dot + 1, cJSON_Duplicate(v, 1));
+    }
+    cJSON *p = profiles((config_t *)c);
+    if (cJSON_GetObjectItemCaseSensitive(p, name)) cJSON_ReplaceItemInObjectCaseSensitive(p, name, snap);
+    else cJSON_AddItemToObject(p, name, snap);
+}
+
+int profile_save_as(config_t *c, const char *name)
+{
+    if (!name || !*name || strlen(name) > 40) return -1;
+    snapshot_into(c, name);
+    cfg_set_str(c, "profile", name);
+    return 0;
+}
+
+int profile_use(config_t *c, const char *name)
+{
+    const cJSON *snap = cJSON_GetObjectItemCaseSensitive(cfg_node(c, "profiles"), name);
+    if (!cJSON_IsObject(snap)) return -1;
+    for (int i = 0; PROFILE_KEYS[i]; i++) {
+        char key[64];
+        snprintf(key, sizeof key, "%s", PROFILE_KEYS[i]);
+        const cJSON *v = snap;
+        for (char *save = NULL, *part = strtok_r(key, ".", &save); part && v; part = strtok_r(NULL, ".", &save))
+            v = cJSON_GetObjectItemCaseSensitive(v, part);
+        if (!v) continue; /* an older profile: keep what's there */
+        cJSON *d = cJSON_Duplicate(v, 1);
+        cJSON *cur = cfg_node(c, PROFILE_KEYS[i]);
+        /* objects merge over the defaults, so settings added later exist */
+        if (cJSON_IsObject(d) && cJSON_IsObject(cur)) {
+            json_merge(cur, d);
+            cJSON_Delete(d);
+        } else {
+            cfg_set_node(c, PROFILE_KEYS[i], d);
+        }
+    }
+    cfg_set_str(c, "profile", name);
+    return 0;
+}
+
+int profile_rename(config_t *c, const char *from, const char *to)
+{
+    if (!to || !*to || strlen(to) > 40 || profile_exists(c, to)) return -1;
+    cJSON *p = profiles(c);
+    cJSON *snap = cJSON_DetachItemFromObjectCaseSensitive(p, from);
+    if (!snap) return -1;
+    cJSON_AddItemToObject(p, to, snap);
+    if (!strcmp(profile_active(c), from)) cfg_set_str(c, "profile", to);
+    return 0;
+}
+
+int profile_delete(config_t *c, const char *name)
+{
+    cJSON *p = profiles(c);
+    if (!cJSON_GetObjectItemCaseSensitive(p, name)) return -1;
+    if (!strcmp(profile_active(c), name)) cfg_set_str(c, "profile", "");
+    cJSON_DeleteItemFromObjectCaseSensitive(p, name);
+    return 0;
+}
+
 int cfg_save(const config_t *c)
 {
+    /* The active profile follows changes to the radio settings. */
+    const char *act = profile_active(c);
+    if (*act && profile_exists(c, act)) {
+        char name[64];
+        scopy(name, sizeof name, act);
+        snapshot_into(c, name);
+    }
     char *text = cJSON_Print(c->root);
     if (!text) return -1;
     size_t l = strlen(text);

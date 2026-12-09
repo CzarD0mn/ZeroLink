@@ -34,6 +34,18 @@ void cfg_set_node(config_t *c, const char *dotted, cJSON *v); /* takes ownership
 const char *cfg_callsign(const config_t *c);
 int cfg_problems(const config_t *c, strv *out);
 
+/* Station profiles: named copies of the radio settings (audio devices and
+ * levels, PTT, rig control, modem bandwidths, connect tries), for an
+ * operator with more than one radio. The active one ("profile") is kept up
+ * to date by cfg_save; profile_use copies one back into the settings. */
+const char *profile_active(const config_t *c); /* "" = none */
+int profile_names(const config_t *c, strv *out);
+int profile_exists(const config_t *c, const char *name);
+int profile_save_as(config_t *c, const char *name); /* snapshot + make active */
+int profile_use(config_t *c, const char *name);
+int profile_rename(config_t *c, const char *from, const char *to);
+int profile_delete(config_t *c, const char *name);
+
 int valid_callsign(const char *call);
 int valid_locator(const char *loc);
 

@@ -28,8 +28,8 @@ LDLIBS   += $(shell $(PKG) --libs ncursesw libcjson vterm zlib)
 endif
 
 BUILD    := build
-CORE     := util paths config mailbox modems pat proc sysinfo installer demo fbdev kbd font fbterm devices radios rigctl
-UI       := ui app screens_mail screens_radio screens_setup
+CORE     := util paths config mailbox modems pat proc sysinfo installer demo fbdev kbd font fbterm devices radios rigctl report mixer desktop
+UI       := ui app screens_mail screens_radio screens_setup screens_audio
 CORE_OBJ := $(CORE:%=$(BUILD)/%.o)
 UI_OBJ   := $(UI:%=$(BUILD)/%.o)
 
@@ -72,8 +72,11 @@ install: $(BUILD)/zerolink
 	install -m 755 scripts/*.sh $(DESTDIR)$(PREFIX)/share/zerolink/scripts/
 	install -m 644 scripts/versions.env $(DESTDIR)$(PREFIX)/share/zerolink/scripts/
 	install -m 644 scripts/lib/*.sh $(DESTDIR)$(PREFIX)/share/zerolink/scripts/lib/
+	install -m 644 share/applaunch/icon-256.png $(DESTDIR)$(PREFIX)/share/zerolink/zerolink.png
 ifneq ($(FREEDESKTOP),0)
-	install -D -m 644 share/zerolink.desktop $(DESTDIR)$(PREFIX)/share/applications/zerolink.desktop
+	mkdir -p $(DESTDIR)$(PREFIX)/share/applications
+	sed -e 's|^Exec=.*|Exec=$(PREFIX)/bin/zerolink|' -e 's|^Icon=.*|Icon=$(PREFIX)/share/zerolink/zerolink.png|' \
+		share/zerolink.desktop > $(DESTDIR)$(PREFIX)/share/applications/zerolink.desktop
 endif
 ifneq ($(APPLAUNCH),)
 	mkdir -p $(DESTDIR)$(APPLAUNCH)/applications $(DESTDIR)$(APPLAUNCH)/share/images

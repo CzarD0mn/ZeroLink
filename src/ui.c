@@ -611,10 +611,19 @@ void ui_run(screen_t *root, void (*on_start)(void))
         struct pollfd fds[2] = {{0, POLLIN, 0}, {t->watch_fd, POLLIN, 0}};
         int nfds = t->watch_fd >= 0 ? 2 : 1;
         int r = poll(fds, (nfds_t)nfds, timeout);
+        /* A signal can land between polls; check every turn. */
+        check_terminate();
+        if (!U.running) break;
         if (r < 0) {
-            check_terminate();
-            if (errno == EINTR && U.running) read_keys(); /* SIGWINCH: pick up KEY_RESIZE */
+            if (errno == EINTR) read_keys(); /* SIGWINCH: pick up KEY_RESIZE */
             continue;
+        }
+        if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+            /* The terminal went away (closed window, dropped SSH): leave as
+             * on SIGHUP rather than spin on a dead descriptor. */
+            g_terminate = 1;
+            check_terminate();
+            break;
         }
         if (fds[0].revents) read_keys();
         if (!U.running || !U.n) break;

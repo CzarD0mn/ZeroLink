@@ -9,11 +9,13 @@
 #include <unistd.h>
 
 #include "demo.h"
+#include "desktop.h"
 #include "fbdev.h"
 #include "fbterm.h"
 #include "installer.h"
 #include "paths.h"
 #include "pat.h"
+#include "report.h"
 #include "sysinfo.h"
 #include "zl.h"
 
@@ -34,7 +36,11 @@ static void usage(FILE *f)
           "                     run the helper install scripts (uses sudo); components:\n"
           "                     pat ardop mercury ax25 hamlib permissions,\n"
           "                     hamlib-latest (Hamlib 4.7.2+ with the QMX and X6200 models)\n"
+          "  desktop [remove]   add (or remove) ZeroLink in your desktop's application menu\n"
+          "                     (LXDE, GNOME, KDE...; ~/.local/share/applications)\n"
           "  modem start|stop|status|cmd [ardop|mercury|ax25|rig]\n"
+          "  report             save versions, device info, settings and logs to one file\n"
+          "                     (~/zerolink-report-DATE.txt; passwords left out) to send for help\n"
           "  sync               write ZeroLink settings into Pat's config.json\n"
           "  version            print the version\n",
           f);
@@ -88,9 +94,24 @@ static int cmd_modem(int argc, char **argv)
     return rc;
 }
 
+static int g_demo; /* --demo: no menu-entry offer */
+
 static void start_hook(void)
 {
     if (!*cfg_callsign(&ZL.cfg)) first_run();
+    /* On a desktop, offer a menu entry once (the package can't ship one). */
+    if (desktop_session() && !fbterm_active() && !desktop_entry_present() &&
+        !cfg_bool(&ZL.cfg, "ui.desktop_offered") && !g_demo) {
+        cfg_set_bool(&ZL.cfg, "ui.desktop_offered", 1);
+        cfg_save(&ZL.cfg);
+        if (ui_confirm("Add ZeroLink to this desktop's application menu, so it starts without opening a "
+                       "terminal first? (Settings > Menu entry changes it later.)",
+                       "Menu entry")) {
+            char m[ZL_PATH + 64];
+            desktop_entry_install(m, sizeof m);
+            ui_message(m, "Menu entry");
+        }
+    }
 }
 
 /* SIGTERM/SIGHUP while the UI runs: leave like Quit does. */
@@ -110,7 +131,7 @@ static int run_ui(void *unused)
     zl_refresh();
     ui_init(&hooks);
     ui_on_terminate(terminate_hook);
-    ui_run(home_new(), *cfg_callsign(&ZL.cfg) ? NULL : start_hook);
+    ui_run(home_new(), start_hook);
     ui_end();
     if (cfg_bool(&ZL.cfg, "ui.stop_modems_on_exit")) svc_stop_all();
     return 0;
@@ -152,6 +173,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    g_demo = demo;
     if (demo) {
         const char *root = demo_setup();
         if (!root) {
@@ -185,6 +207,25 @@ int main(int argc, char **argv)
                 return 2;
             }
         rc = n ? install_run((const char *const *)argv + i + 1, n) : install_run(all, 1);
+    } else if (cmd && !strcmp(cmd, "desktop")) {
+        char m[ZL_PATH + 64];
+        const char *a = i + 1 < argc ? argv[i + 1] : "";
+        if (*a && strcmp(a, "remove")) {
+            usage(stderr);
+            return 2;
+        }
+        rc = (*a ? desktop_entry_remove(m, sizeof m) : desktop_entry_install(m, sizeof m)) ? 1 : 0;
+        cfg_set_bool(&ZL.cfg, "ui.desktop_offered", 1);
+        cfg_save(&ZL.cfg);
+        fprintf(rc ? stderr : stdout, "%s\n", m);
+    } else if (cmd && !strcmp(cmd, "report")) {
+        char *d = doctor_report(&ZL.cfg), out[ZL_PATH];
+        rc = report_save(&ZL.cfg, d, out, sizeof out) ? 1 : 0;
+        free(d);
+        if (rc)
+            fprintf(stderr, "zerolink: cannot write %s\n", out);
+        else
+            printf("Saved %s\nIt holds your callsign and settings (no passwords). Send it to whoever is helping.\n", out);
     } else if (cmd && !strcmp(cmd, "modem")) {
         rc = cmd_modem(argc - i - 1, argv + i + 1);
     } else if (cmd && !strcmp(cmd, "sync")) {

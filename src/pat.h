@@ -42,6 +42,16 @@ int url_freq(const char *url, char *out, size_t n);
 void pat_connect_argv(const char *url, int send_only, strv *out);
 int pat_account_prompt(const char *partial); /* "Answer [..]:" at the end */
 
+/* Connect attempts before giving up (connect.tries, 1..CONNECT_TRIES_MAX).
+ * ARDOP (Pat's connect_requests) and AX.25 (Dire Wolf's RETRY) count the
+ * tries themselves; Mercury has no such setting, so ZeroLink stops a call
+ * that hasn't connected after tries x MERCURY_TRY_SECONDS. */
+#define CONNECT_TRIES_MAX 30
+#define MERCURY_TRY_SECONDS 30
+int connect_tries(const config_t *c);
+int connect_time_limit(const config_t *c, int transport); /* seconds, 0 = none */
+int pat_line_connected(const char *line); /* Pat's "Connected to ..." */
+
 typedef struct {
     char call[16], grid[12], dist[12], mode[32], dial[20], url[200];
 } gateway_t;

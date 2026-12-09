@@ -14,6 +14,8 @@
 
 #include "devices.h"
 #include "installer.h"
+#include "mixer.h"
+#include "pat.h"
 #include "paths.h"
 #include "rigctl.h"
 #include "sysinfo.h"
@@ -142,6 +144,7 @@ char *direwolf_conf(const config_t *c)
     else if (ptt_is(c, "cm108")) sb_puts(&b, "PTT CM108\n"); /* Dire Wolf finds the device */
     else if (ptt_is(c, "gpio")) sb_printf(&b, "PTT GPIO %ld\n", cfg_int(c, "ptt.gpio_pin", 17));
     else if (ptt_is(c, "rigctld")) sb_printf(&b, "PTT RIG 2 localhost:%ld\n", cfg_int(c, "rig.port", 4532));
+    sb_printf(&b, "RETRY %d\n", connect_tries(c)); /* AX.25 N2: tries before giving up */
     sb_printf(&b, "AGWPORT %ld\nKISSPORT %ld\n", cfg_int(c, "ax25.agw_port", 8000),
               cfg_int(c, "ax25.kiss_port", 8001));
     return sb_steal(&b);
@@ -449,6 +452,9 @@ static int svc_spawn(config_t *c, int svc, char *msg, size_t n)
     }
     paths_ensure();
     write_generated_configs(c);
+    char levels[256] = "";
+    if (svc < SVC_AUDIO_COUNT && (cfg_level(c, 1) != LEVEL_UNSET || cfg_level(c, 0) != LEVEL_UNSET))
+        mixer_apply(c, levels, sizeof levels); /* a failure is only noted: the modem still runs */
     strv argv;
     sv_init(&argv);
     build_argv(svc, c, bin, &argv);
@@ -460,7 +466,8 @@ static int svc_spawn(config_t *c, int svc, char *msg, size_t n)
     time_t t = time(NULL);
     char when[32];
     strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", localtime(&t));
-    char *banner = xasprintf("\n=== %s %s\n", when, cmd);
+    char *banner = *levels ? xasprintf("\n=== %s %s\n=== audio levels: %s\n", when, cmd, levels)
+                           : xasprintf("\n=== %s %s\n", when, cmd);
     int fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) {
         if (write(fd, banner, strlen(banner)) < 0) {}

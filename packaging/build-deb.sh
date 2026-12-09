@@ -195,6 +195,11 @@ grep -qx "Scripts: $x/usr/share/zerolink/scripts" "$work/doctor.log" \
   || { cat "$work/doctor.log"; fail "the packaged binary does not find its scripts in /usr/share/zerolink"; }
 grep -qx 'Exec=/usr/bin/zerolink' "$x/usr/share/APPLaunch/applications/zerolink.desktop" \
   || fail "the launcher entry does not run /usr/bin/zerolink"
+HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_STATE_HOME="$work/home/.state" \
+  XDG_DATA_HOME="$work/home/.data" "$x/usr/bin/zerolink" desktop >"$work/desktop.log" 2>&1 \
+  || { cat "$work/desktop.log"; fail "the packaged 'zerolink desktop' failed"; }
+grep -qx "Icon=$x/usr/share/zerolink/zerolink.png" "$work/home/.data/applications/zerolink.desktop" \
+  || fail "the desktop menu entry does not use the packaged icon (/usr/share/zerolink/zerolink.png)"
 
 # 7. store rules
 say "[7/7] CardputerZero store checks"

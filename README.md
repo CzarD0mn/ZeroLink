@@ -33,6 +33,8 @@ helper scripts that install Pat and each modem on the device (see
   from saved favorites. ZeroLink starts the right modem, runs `pat connect`
   and shows the live transcript. If Pat asks a question, such as an
   unconfirmed Winlink account, ZeroLink shows it as a yes/no dialog.
+  **Tries** (default 10) sets how many times it calls a gateway before
+  giving up (see [Connect tries](#connect-tries)).
 - **Modems**: start, stop and view logs for ardopcf, Mercury, Dire Wolf and
   rigctld. Only one sound-card modem runs at a time. Modems run as
   background daemons, so they keep running if the UI is closed (unless
@@ -45,8 +47,10 @@ helper scripts that install Pat and each modem on the device (see
   each modem.
 - **Radio (CAT control)**: pick your radio and ZeroLink sets up Hamlib for it
   (see below).
-- **Audio devices**: scans for sound cards, with filters for what it looks at
-  (see below).
+- **Audio devices**: scans for sound cards, with filters for what it looks at,
+  and sets their input and output levels with a live input meter (see below).
+- **Radio profiles**: save each radio's settings under a name and switch
+  between them (see below).
 
 ## Radios (CAT control)
 
@@ -140,6 +144,61 @@ Digirig's "USB Audio Device"), and the output on the same card as the input.
 Devices are saved as `plughw:CARD=<name>,DEV=0`, so they survive USB
 renumbering. A modem will not start if its sound card is missing; it says
 which one.
+
+### Audio levels
+
+**Settings → In level / Out level** open the **Audio levels** screen:
+
+```
+In  Mic        [###########.....]   70%
+Out Speaker    [##########......]   60%
+Peak -14 dBFS  [###########|....]
+```
+
+- **Left / Right** (fn + Z / C) turn the selected level down / up by 5 %,
+  **Enter** types a value, **up / down** switch between In and Out, and `a`
+  goes back to leaving the card's level alone.
+- **In** is the receive audio into the modem. While no modem is running,
+  the meter shows the input's peak level live. Aim for peaks of about
+  −20 to −10 dBFS on band noise and signals. **CLIP** or a red reading means
+  the input is overloaded: turn In down. USB radio interfaces with a CM108/
+  CM119 chip (Digirig, many cables) start with the input at 100 % (+23 dB)
+  and automatic gain on, which is usually far too hot. Setting In turns
+  that automatic gain off.
+- **Out** is the transmit audio to the radio. Raise it until the radio's
+  ALC just starts to move, and no further. ZeroLink never plays a test tone
+  (with VOX that would transmit), so set it while sending a message.
+- The levels are applied through ALSA's mixer (`amixer`) each time a sound
+  modem starts, so they come back after a reboot or a radio swap. A card
+  without a level control (some radios' built-in codecs) says so: use the
+  radio's own USB audio level menu then.
+
+## Radio profiles
+
+For an operator with more than one radio. **Settings → Profile** saves the
+current radio settings under a name (`+ Save current radio settings as...`),
+and switches between saved ones. A profile holds the audio devices and
+levels, the PTT method and port, the radio and its CAT settings, the ARDOP
+and Mercury bandwidths, the AX.25 speed and the connect tries. The callsign,
+password, mail, favorites and display settings belong to the station and
+stay the same.
+
+The profile in use follows your changes: change a setting and it is saved in
+that profile too. Switching asks to stop running modems, so the next
+connection starts them with the other radio's settings. The sidebar of the
+large layout shows the radio in use.
+
+## Connect tries
+
+**Tries** on the Connect screen (also **Settings → Connect tries**) is how
+many times ZeroLink calls a gateway before giving up. The default is 10;
+choose 1 to 30.
+
+| Mode | How |
+|------|-----|
+| ARDOP | Pat's `connect_requests`: ardopcf sends that many connect requests |
+| AX.25 | Dire Wolf's `RETRY` (AX.25 N2) |
+| Mercury | Mercury has no such setting, so ZeroLink stops a call that hasn't connected after tries × 30 s (the session's title bar counts down) |
 
 
 ## Built for a small computer
@@ -235,8 +294,8 @@ sudo ./install.sh --all --hamlib-latest   # the same, with Hamlib 4.7.2+
 
 > **Mercury takes a long time to build on the CM0 (estimated 30+ minutes,
 > not yet timed on the device).** The CM0 has 512 MB RAM, so the script runs
-> `make -j1` and warns if swap is small. Enlarge swap first if the build
-> runs out of memory (`CONF_SWAPSIZE=1024` in `/etc/dphys-swapfile`).
+> `make -j1` and warns if swap is small. If a build runs out of memory, the
+> install says so; see [Problems and logs](#problems-and-logs) for adding swap.
 
 Installing also:
 - adds you to the `audio`, `dialout`, `plugdev` and `gpio` groups (log out and
@@ -245,6 +304,27 @@ Installing also:
 
 Uninstall with `sudo ./install.sh --uninstall`. That removes ZeroLink only:
 Pat, the modems and your settings stay.
+
+Each install keeps its full output in
+`~/.local/state/zerolink/logs/install-<component>.log` (for example
+`install-ardop.log`), so a failed build can be looked at afterwards. See
+[Problems and logs](#problems-and-logs).
+
+### Desktop menu (uConsole, LXDE, GNOME, KDE, Xfce)
+
+On a computer with a desktop, ZeroLink offers once to add itself to the
+application menu, so it starts without opening a terminal first. It opens in
+the desktop's terminal window. To add or remove it yourself:
+
+```sh
+zerolink desktop            # adds ~/.local/share/applications/zerolink.desktop
+zerolink desktop remove
+```
+
+or use **Settings → Menu entry**. The entry is per user: the package can't
+install one for everybody, because the CardputerZero store doesn't allow
+files in `/usr/share/applications`. A source install (`install.sh`) adds a
+system-wide one.
 
 ### Debian package (.deb)
 
@@ -297,7 +377,9 @@ the console the terminal does this translation itself.
 zerolink                    start the UI
 zerolink --demo             UI in a throwaway sandbox with sample mail
 zerolink doctor             versions, sound cards, serial ports, radio, displays, keyboards
+zerolink report             save a problem report (versions, device, settings, logs) to ~/
 zerolink install [...]      run the helper install scripts (uses sudo)
+zerolink desktop [remove]   add (or remove) the desktop menu entry
 zerolink modem start|stop|status|cmd [ardop|mercury|ax25|rig]
 zerolink sync               write ZeroLink settings into Pat's config.json
 zerolink --fb[=/dev/fbN]    draw on the framebuffer (the launcher does this)
@@ -310,11 +392,48 @@ zerolink --tty              stay in the terminal
 |------|------|
 | `~/.config/zerolink/config.json` | ZeroLink settings |
 | `~/.config/zerolink/mercury.ini`, `direwolf.conf` | generated modem configs |
-| `~/.local/state/zerolink/logs/` | modem logs and `pat-session.log` |
+| `~/.local/state/zerolink/logs/` | modem logs (`ardop.log`, `mercury.log`, `ax25.log`, `rig.log`), `pat-session.log`, install logs (`install-<component>.log`) |
+| `~/zerolink-report-<date>.txt` | a problem report from `zerolink report` |
+| `~/.local/share/applications/zerolink.desktop` | the desktop menu entry (`zerolink desktop`) |
 | `~/.local/state/zerolink/run/` | modem pid files |
 | `~/.config/pat/config.json` | Pat's config (ZeroLink updates only the keys it manages) |
 | `~/.local/share/pat/mailbox/<CALL>/` | messages (owned by Pat) |
-| `/usr/local/share/zerolink/scripts/` | installed helper scripts |
+| `/usr/share/zerolink/scripts/` | helper scripts (`/usr/local/share/...` for a source install) |
+
+## Problems and logs
+
+ZeroLink keeps its logs in `~/.local/state/zerolink/logs/`. To send them to
+whoever helps, run
+
+```sh
+zerolink report
+```
+
+It writes one text file, `~/zerolink-report-<date>.txt`, with the ZeroLink
+version, the device (model, Debian version, memory, swap, free disk),
+`zerolink doctor`, the settings, the generated modem configs, Pat's config
+with the password left out, the end of each log, and any out-of-memory
+messages from the kernel. Your callsign is in it. Copy it off the device
+with `scp`, or a USB stick.
+
+**A modem build that fails** (`zerolink install ardop`, `mercury`,
+`hamlib-latest`): the whole output is in `install-<component>.log`, and
+`zerolink report` includes it. To see it on screen:
+
+```sh
+less ~/.local/state/zerolink/logs/install-ardop.log
+```
+
+The CardputerZero has 512 MB of RAM. When the compiler runs out of memory,
+the kernel stops it, and the install says so. Add a temporary 1 GB swap
+file, run the install again, then remove it:
+
+```sh
+sudo fallocate -l 1G /var/tmp/zerolink.swap && sudo chmod 600 /var/tmp/zerolink.swap
+sudo mkswap /var/tmp/zerolink.swap && sudo swapon /var/tmp/zerolink.swap
+zerolink install ardop
+sudo swapoff /var/tmp/zerolink.swap && sudo rm /var/tmp/zerolink.swap
+```
 
 ## Developing
 
@@ -352,7 +471,10 @@ src/
   devices.c         serial ports (by-id) and sound cards (/proc/asound), scan filters
   radios.c          QRP radio profiles: Hamlib models, CAT/audio hints, data mode
   rigctl.c          rigctld client: frequency, mode, data-mode fallback
-  installer.c       maps components to helper scripts
+  installer.c       maps components to helper scripts, keeps install logs
+  report.c          `zerolink report`: versions, device, settings and logs in one file
+  mixer.c           sound-card levels (amixer) and the input peak meter (arecord)
+  desktop.c         per-user desktop menu entry
   demo.c            sample-mail sandbox
   fbterm.c          framebuffer mode: runs the UI in a pty, draws it with libvterm
   fbdev.c           framebuffer pick (HDMI / launcher LCD), drawing, rotation
@@ -362,7 +484,8 @@ src/
   app.c             home screen, sidebar, shared views
   screens_mail.c    folders, message view, compose
   screens_radio.c   connect, session, modems
-  screens_setup.c   setup/install, system check, settings
+  screens_setup.c   setup/install, system check, settings, profiles
+  screens_audio.c   audio levels and input meter
 scripts/            install helpers (bash, run as root) + pinned versions
 share/applaunch/    CardputerZero launcher entry and icons
 packaging/          gated .deb build, store checks, Debian control files, store screenshots

@@ -39,8 +39,10 @@ screen_t *setup_new(void);
 screen_t *settings_new(void);
 screen_t *audiodevs_new(void); /* scan sound devices, with filters */
 screen_t *advanced_new(void);
+screen_t *levels_new(int capture); /* audio in/out levels and input meter */
 void first_run(void);
 char *doctor_report(const config_t *c);
+void edit_connect_tries(void); /* the connect.tries picker (Connect and Settings) */
 void install_components(const char *const keys[], int n);
 attr_t state_attr(svc_state_t s);
 

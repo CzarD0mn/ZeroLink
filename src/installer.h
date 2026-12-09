@@ -35,5 +35,7 @@ int version_cmp(const char *a, const char *b);
 /* Run the scripts for keys ("all" or component keys), attached to the
  * terminal. Returns the exit status. */
 int install_run(const char *const keys[], int nkeys);
+/* logs/install-<what>.log: the output of the last `install <what>` run. */
+void install_log_path(const char *what, char *out, size_t n);
 
 #endif

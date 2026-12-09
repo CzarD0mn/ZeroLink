@@ -162,7 +162,7 @@ build_source() {
     LDFLAGS="-Wl,-rpath,$dest/lib" >configure.log 2>&1) \
     || die "configure failed; see $src/build/configure.log"
   say "Building Hamlib $HAMLIB_VERSION (make -j$(make_jobs); 30+ minutes on a CardputerZero)"
-  make -C "$src/build" -j"$(make_jobs)" >/dev/null
+  make -C "$src/build" -j"$(make_jobs)" >/dev/null || build_failed "Hamlib $HAMLIB_VERSION"
   rm -rf "$dest"
   make -C "$src/build" install >/dev/null
   hl_good "$dest/bin/rigctld" || die "The Hamlib $HAMLIB_VERSION build lacks: $(hl_missing "$dest/bin/rigctld")"

@@ -83,6 +83,16 @@ static void e_freq(screen_t *s)
 
 static void e_send_only(screen_t *s) { ((connect_t *)s)->send_only ^= 1; }
 
+static void v_tries(screen_t *s, char *b, size_t n)
+{
+    connect_t *c = (connect_t *)s;
+    int lim = connect_time_limit(&ZL.cfg, c->transport);
+    if (lim) snprintf(b, n, "%d (%d:%02d)", connect_tries(&ZL.cfg), lim / 60, lim % 60);
+    else snprintf(b, n, "%d", connect_tries(&ZL.cfg));
+}
+
+static void e_tries(screen_t *s) { (void)s; edit_connect_tries(); }
+
 static void e_find(screen_t *s)
 {
     connect_t *c = (connect_t *)s;
@@ -226,6 +236,7 @@ static const field_t CONNECT_FIELDS[] = {
     {"Find gateway", v_find, e_find, not_telnet},
     {"Dial kHz", v_freq, e_freq, not_telnet},
     {"Favorites", v_favs, e_favs, NULL},
+    {"Tries", v_tries, e_tries, not_telnet},
     {"Send only", v_send_only, e_send_only, NULL},
     {">> Connect", NULL, do_connect, NULL},
 };
@@ -287,6 +298,9 @@ typedef struct {
     strv pre; /* lines shown before pat's own output */
     pager_t p, modem_log;
     char *answered;
+    /* Mercury's connect time limit (connect.tries x MERCURY_TRY_SECONDS). */
+    int limit_s, connected, scanned, timed_out;
+    long long started_ms;
 } session_t;
 
 static char *session_text(session_t *x)
@@ -297,6 +311,9 @@ static char *session_text(session_t *x)
     if (x->have_proc) {
         for (int i = 0; i < x->proc.lines.n; i++) sb_printf(&b, "%s\n", x->proc.lines.v[i]);
         if (x->proc.partial.len) sb_printf(&b, "%s\n", x->proc.partial.s);
+        if (x->timed_out)
+            sb_printf(&b, "-- no connection after %d tries (%d s); stopped. Change Tries on the Connect screen --\n",
+                      connect_tries(&ZL.cfg), x->limit_s);
         if (!proc_running(&x->proc))
             sb_puts(&b, x->proc.status ? "-- pat exited with an error --" : "-- session complete --");
     }
@@ -346,8 +363,13 @@ static void session_start(session_t *x)
     pat_connect_argv(x->url, x->send_only, &argv);
     char log[ZL_PATH];
     snprintf(log, sizeof log, "%s/pat-session.log", path_log_dir());
+    for (int t = 0; t < TR_COUNT; t++)
+        if (x->service >= 0 && TRANSPORTS[t].service == x->service) x->limit_s = connect_time_limit(&ZL.cfg, t);
+    if (x->limit_s)
+        sv_pushf(&x->pre, "Gives up after %d tries (%d s) without a connection.", connect_tries(&ZL.cfg), x->limit_s);
     if (proc_spawn(&x->proc, argv.v, log) == 0) {
         x->have_proc = 1;
+        x->started_ms = now_ms();
         x->s.watch_fd = x->proc.out_fd;
     } else {
         sv_push(&x->pre, "Could not start pat.");
@@ -364,6 +386,19 @@ static void session_tick(screen_t *s)
     x->s.watch_fd = x->proc.out_fd;
     if (!proc_running(&x->proc)) {
         x->s.tick_ms = 0;
+        return;
+    }
+    for (; x->scanned < x->proc.lines.n; x->scanned++)
+        if (pat_line_connected(x->proc.lines.v[x->scanned])) x->connected = 1;
+    if (x->limit_s && !x->connected && !x->timed_out && now_ms() - x->started_ms > x->limit_s * 1000LL) {
+        x->timed_out = 1;
+        proc_interrupt(&x->proc);
+        ui_notify("No connection after %d tries; stopping", connect_tries(&ZL.cfg));
+        return;
+    }
+    /* Pat can sit out the modem's own dial timeout after Ctrl-C. */
+    if (x->timed_out && now_ms() - x->started_ms > x->limit_s * 1000LL + 10000) {
+        proc_kill(&x->proc);
         return;
     }
     const char *partial = x->proc.partial.s ? x->proc.partial.s : "";
@@ -403,7 +438,11 @@ static void session_right(screen_t *s, char *b, size_t n)
     session_t *x = (session_t *)s;
     if (x->failed) scopy(b, n, "failed");
     else if (!x->have_proc) scopy(b, n, "starting");
-    else scopy(b, n, proc_running(&x->proc) ? "live" : "done");
+    else if (!proc_running(&x->proc)) scopy(b, n, x->timed_out ? "timed out" : "done");
+    else if (x->limit_s && !x->connected && !x->timed_out) {
+        long left = x->limit_s - (long)((now_ms() - x->started_ms) / 1000);
+        snprintf(b, n, "calling %lds", left < 0 ? 0 : left);
+    } else scopy(b, n, "live");
 }
 
 static void session_draw(screen_t *s, WINDOW *w, int h, int wd)

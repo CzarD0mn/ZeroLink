@@ -17,7 +17,8 @@ apt_install build-essential git ca-certificates libasound2-dev alsa-utils
 
 src=$(git_checkout "$ARDOP_REPO" "$ARDOP_REF" ardop)
 say "Building ardopcf $ARDOP_REF (make -j$(make_jobs))"
-make -C "$src" -j"$(make_jobs)"
+warn_low_memory
+make -C "$src" -j"$(make_jobs)" || build_failed "ardopcf $ARDOP_REF"
 
 install -D -m 755 "$src/ardopcf" "$ZL_PREFIX/bin/ardopcf"
 mkdir -p "$ZL_PREFIX/share/doc/ardopcf"
