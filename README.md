@@ -532,3 +532,5 @@ CardputerZero itself, the launcher entry, the real keypad, the LCD and
 HDMI framebuffers and plugging in a monitor while ZeroLink runs; and build
 times on the CM0. See
 [docs/HARDWARE.md](docs/HARDWARE.md) for the bring-up checklist.
+
+Planned work is listed in [docs/TODO.md](docs/TODO.md).
