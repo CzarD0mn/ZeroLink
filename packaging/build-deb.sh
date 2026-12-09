@@ -64,7 +64,7 @@ fi
 arch=$(dpkg --print-architecture 2>/dev/null || echo unknown)
 [[ $arch == arm64 ]] || fail "packages are arm64 only (CardputerZero, uConsole); this machine is $arch. Build on the device or another arm64 Debian 13 machine."
 
-for t in make cc pkg-config dpkg-deb dpkg-shlibdeps python3 shellcheck; do
+for t in make cc objdump pkg-config dpkg-deb dpkg-shlibdeps python3 shellcheck; do
   command -v "$t" >/dev/null || fail "$t is needed (sudo apt install build-essential pkg-config dpkg-dev shellcheck python3)"
 done
 [[ $novg -eq 1 ]] || command -v valgrind >/dev/null || fail "valgrind is needed (sudo apt install valgrind)"
@@ -164,6 +164,11 @@ mkdir -p "$work/shlibs/debian" "$stage/DEBIAN"
 printf 'Source: zerolink\n\nPackage: zerolink\nArchitecture: any\n' >"$work/shlibs/debian/control"
 deps=$(cd "$work/shlibs" && dpkg-shlibdeps -O -e"$stage/usr/bin/zerolink" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
 [[ -n "$deps" ]] || fail "dpkg-shlibdeps found no dependencies"
+# libvterm is built in (Makefile VTERM_STATIC): devices that can't install
+# libvterm0 must still be able to install the package.
+if [[ "$deps" == *libvterm* ]] || objdump -p "$stage/usr/bin/zerolink" 2>/dev/null | grep -q 'NEEDED.*libvterm'; then
+  fail "zerolink needs libvterm0 at run time; it must be linked statically (VTERM_STATIC=1)"
+fi
 size=$(du -sk --apparent-size "$stage" | cut -f1)
 sed -e "s|@VERSION@|$debver|" -e "s|@ARCH@|$arch|" -e "s|@MAINTAINER@|$maint|" -e "s|@SIZE@|$size|" \
     -e "s|@DEPENDS@|$deps|" packaging/debian/control.in >"$stage/DEBIAN/control"

@@ -17,7 +17,15 @@ CFLAGS   ?= -O2 -g
 EXTRA_CFLAGS ?=
 CFLAGS   += -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -DZL_VERSION='"$(VERSION)"' \
             $(shell $(PKG) --cflags ncursesw libcjson vterm) $(EXTRA_CFLAGS)
+# libvterm is linked in statically (Debian's libvterm-dev ships libvterm.a),
+# so the package doesn't need libvterm0 on the device: some CardputerZero
+# images can't install it. VTERM_STATIC=0 links the shared library instead.
+VTERM_STATIC ?= 1
+ifeq ($(VTERM_STATIC),1)
+LDLIBS   += $(shell $(PKG) --libs ncursesw libcjson zlib) -Wl,-Bstatic $(shell $(PKG) --libs vterm) -Wl,-Bdynamic
+else
 LDLIBS   += $(shell $(PKG) --libs ncursesw libcjson vterm zlib)
+endif
 
 BUILD    := build
 CORE     := util paths config mailbox modems pat proc sysinfo installer demo fbdev kbd font fbterm devices radios rigctl

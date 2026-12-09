@@ -66,7 +66,10 @@ scp dist/zerolink_*_arm64.deb pi@cardputer.local:/tmp/
 ssh pi@cardputer.local sudo apt install /tmp/zerolink_*_arm64.deb
 ```
 
-`apt` pulls in the libraries it needs (libncursesw6, libcjson1, libvterm0).
+`apt` pulls in the libraries it needs (libncursesw6, libcjson1). libvterm is
+built into ZeroLink (`VTERM_STATIC` in the Makefile), so the package doesn't
+need `libvterm0`: some CardputerZero images can't install it, and the build
+fails if a package would depend on it.
 On the CardputerZero the package's postinst adds the device's users to the
 `video` and `input` groups, so ZeroLink can draw on the LCD and read the
 keypad when the launcher starts it. Reboot once afterwards. Pat, the modems
