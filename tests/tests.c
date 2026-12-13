@@ -1425,6 +1425,29 @@ static void test_report(void)
     free(js);
     cJSON_Delete(j);
 
+    /* A NUL in a command's output or a log must not cut the report short (the
+     * Raspberry Pi's device-tree model ends with one). */
+    sbuf nb;
+    sb_init(&nb);
+    report_putn(&nb, "\0Pi 5\0\0rev 1\0", 14);
+    CHECK_STR(nb.s, "Pi 5rev 1");
+    sb_free(&nb);
+    {
+        char p[ZL_PATH];
+        mkdirs(path_log_dir(), 0755);
+        snprintf(p, sizeof p, "%s/nul-test.log", path_log_dir());
+        write_file(p, "before\0after\n", 13, 0644);
+        config_t c;
+        test_cfg(&c, "");
+        char *r = report_build(&c, "doctor says hi\n");
+        CONTAINS(r, "$ uname -a");
+        CONTAINS(r, "doctor says hi");
+        CONTAINS(r, "beforeafter");
+        free(r);
+        cfg_free(&c);
+        unlink(p);
+    }
+
     /* An install's output is kept in logs/install-<component>.log. Only as
      * root: otherwise install_run goes through sudo. */
     if (geteuid() == 0) {

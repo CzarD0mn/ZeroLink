@@ -45,6 +45,21 @@ void report_redact(cJSON *j)
     }
 }
 
+/* Add n bytes without any NULs. The report is handled as a C string, so one
+ * NUL would cut off everything after it, and a Raspberry Pi's
+ * /proc/device-tree/model ends with one. */
+void report_putn(sbuf *b, const char *s, size_t n)
+{
+    while (n) {
+        const char *z = memchr(s, '\0', n);
+        size_t len = z ? (size_t)(z - s) : n;
+        if (len) sb_putn(b, s, len);
+        if (z) len++;
+        s += len;
+        n -= len;
+    }
+}
+
 static void section(sbuf *b, const char *title) { sb_printf(b, "\n===== %s =====\n", title); }
 
 static void run(sbuf *b, const char *cmd)
@@ -60,7 +75,7 @@ static void run(sbuf *b, const char *cmd)
     char buf[1024];
     size_t r, total = 0;
     while ((r = fread(buf, 1, sizeof buf, p)) > 0 && total < 64 * 1024) {
-        sb_putn(b, buf, r);
+        report_putn(b, buf, r);
         total += r;
     }
     pclose(p);
@@ -68,7 +83,15 @@ static void run(sbuf *b, const char *cmd)
 
 static void file(sbuf *b, const char *path, int lines)
 {
-    char *t = read_file(path, NULL);
+    size_t len = 0;
+    char *raw = read_file(path, &len), *t = NULL;
+    if (raw) {
+        sbuf clean;
+        sb_init(&clean);
+        report_putn(&clean, raw, len);
+        t = sb_steal(&clean);
+        free(raw);
+    }
     sb_printf(b, "\n----- %s%s -----\n", path, t ? "" : " (missing)");
     if (!t) return;
     const char *from = report_tail(t, lines);
