@@ -2,3 +2,8 @@ build/
 *.o
 vgcore.*
 dist/
+
+# Local assistant files, never published
+CLAUDE.md
+CLAUDE.local.md
+.claude/
