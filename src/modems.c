@@ -388,8 +388,7 @@ static int spawn_detached(char *const argv[], const char *log, const char *cwd)
     return gc > 0 ? (int)gc : -ECHILD;
 }
 
-static void svc_log(int svc, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-static void svc_log(int svc, const char *fmt, ...)
+void svc_log(int svc, const char *fmt, ...)
 {
     char log[ZL_PATH];
     paths_ensure();
@@ -653,6 +652,45 @@ int rig_prepare_data_mode(const config_t *c, char *out, size_t n)
     rig_close();
     svc_log(SVC_RIG, "data mode: %s", out);
     return rc;
+}
+
+int rig_tune(config_t *c, const char *khz, int hf, long long *was_hz, char *out, size_t n)
+{
+    if (was_hz) *was_hz = 0;
+    *out = 0;
+    if (!cfg_bool(c, "rig.enabled")) return 1;
+    char msg[256];
+    if (!svc_pid(SVC_RIG) && rig_start(c, msg, sizeof msg) < 0) {
+        snprintf(out, n, "%s", msg);
+        return -1;
+    }
+    if (rig_open((int)cfg_int(c, "rig.port", 4532), 2000)) {
+        snprintf(out, n, "%s", rig_error());
+        return -1;
+    }
+    if (rig_ptt_get() == 1) {
+        snprintf(out, n, "the radio is transmitting");
+        rig_close();
+        return -1;
+    }
+    /* The frequency first: some radios keep a mode for each band. */
+    long long hz = khz && *khz ? (long long)(atof(khz) * 1000.0 + 0.5) : 0;
+    long long now = rig_get_freq();
+    if (hz > 0 && now != hz) {
+        if (rig_set_freq(hz)) {
+            snprintf(out, n, "the radio did not tune to %s kHz (%s)", khz, rig_error());
+            rig_close();
+            return -1;
+        }
+        if (was_hz && now > 0) *was_hz = now;
+        now = hz;
+    }
+    rig_close();
+    if (now > 0) snprintf(out, n, "%.3f kHz", (double)now / 1000.0);
+    else snprintf(out, n, "the radio's frequency");
+    svc_log(SVC_RIG, "tuned: %s", out);
+    if (hf) rig_prepare_data_mode(c, msg, sizeof msg); /* logs what it did */
+    return 0;
 }
 
 int rig_report(config_t *c, char *out, size_t n)

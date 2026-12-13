@@ -12,6 +12,7 @@
 #include <libgen.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../src/busy.h"
 #include "../src/config.h"
 #include "../src/demo.h"
 #include "../src/fbdev.h"
@@ -606,6 +608,114 @@ static void test_connect_tries(void)
     CHECK(!pat_line_connected("Unable to establish connection to remote: dial timeout"));
 }
 
+/* ---- busy check ---------------------------------------------------- */
+
+static unsigned long long g_rnd = 12345;
+static double rnd(void) /* 0..1, the same on every machine */
+{
+    g_rnd = g_rnd * 6364136223846793005ULL + 1442695040888963407ULL;
+    return (double)(g_rnd >> 40) / (double)(1 << 24);
+}
+static double gauss(void)
+{
+    double s = 0;
+    for (int i = 0; i < 12; i++) s += rnd();
+    return s - 6;
+}
+
+typedef enum { S_NOISE, S_CARRIER, S_CW, S_FSK, S_PSK, S_OFDM, S_VOICE } sound_t;
+
+/* Feed `sec` seconds of a signal in noise. Returns the seconds it read as data. */
+static double hear(busy_t *b, sound_t what, double sec)
+{
+    static double ph, ph2[64], f;
+    long n = (long)(sec * BUSY_RATE);
+    double data = 0, pitch = 120, amp = 0, want = 0;
+    int sign = 1;
+    for (long i = 0; i < n; i++) {
+        double t = (double)i / BUSY_RATE, v = 0;
+        switch (what) {
+        case S_CARRIER: v = sin(2 * M_PI * 1100 * t) * 3000; break;
+        case S_CW: v = (i / 800) % 2 ? 0 : sin(2 * M_PI * 700 * t) * 3000; break;
+        case S_FSK: /* 4 tones, 100 baud, 500 Hz wide */
+            if (i % 120 == 0) f = 1350 + 100 * (int)(rnd() * 4);
+            v = sin(ph += 2 * M_PI * f / BUSY_RATE) * 3000;
+            break;
+        case S_PSK: /* 31 baud reversals with a shaped envelope */
+            if (i % 384 == 0 && rnd() < 0.5) sign = -sign;
+            v = sign * sin(M_PI * (double)(i % 384) / 384) * sin(2 * M_PI * 1500 * t) * 3000;
+            break;
+        case S_OFDM: /* 12 carriers, 42 baud */
+            for (int k = 0; k < 12; k++) {
+                if (i % 288 == 0) ph2[k] = (int)(rnd() * 4) * M_PI / 2;
+                v += sin(2 * M_PI * (1250 + 41.7 * k) * t + ph2[k]) * 1000;
+            }
+            break;
+        case S_VOICE: /* harmonics of a gliding pitch, a new syllable every 0.2 s */
+            if (i % 2400 == 0) {
+                want = rnd() < 0.25 ? 0 : 400 + 2500 * rnd();
+                f = 90 + 130 * rnd();
+            }
+            amp += (want - amp) * 0.002;
+            pitch += (f - pitch) * 0.0004;
+            ph += 2 * M_PI * pitch / BUSY_RATE;
+            for (int k = 2; k < 20; k++) v += sin(k * ph) * amp / (1 + 0.2 * k);
+            break;
+        default: break;
+        }
+        short s = (short)(v + gauss() * 300);
+        busy_feed(b, &s, 1);
+        if (b->now == HEAR_DATA) data += 1.0 / BUSY_RATE;
+    }
+    return data;
+}
+
+static void test_busy(void)
+{
+    current = "busy check";
+    static busy_t b;
+    char d[96];
+    static const sound_t data[] = {S_CW, S_FSK, S_PSK, S_OFDM};
+    for (size_t i = 0; i < sizeof data / sizeof *data; i++) {
+        busy_init(&b);
+        CHECK(hear(&b, S_NOISE, 3) == 0);
+        CHECK(hear(&b, data[i], 4) > 2.5);
+        CHECK(b.now == HEAR_DATA && busy_clear_seconds(&b) < 1);
+        busy_describe(&b, d, sizeof d);
+        CHECK(starts_with(d, "data signal near "));
+        /* Clear once it has been gone long enough, not before. */
+        hear(&b, S_NOISE, 3);
+        CHECK(busy_clear_seconds(&b) < BUSY_CLEAR_MIN);
+        hear(&b, S_NOISE, 7);
+        CHECK(b.now == HEAR_QUIET && busy_clear_seconds(&b) >= BUSY_CLEAR_MIN);
+    }
+    /* Noise, a steady carrier and voice never hold a call. */
+    busy_init(&b);
+    CHECK(hear(&b, S_NOISE, 20) == 0);
+    busy_init(&b);
+    hear(&b, S_NOISE, 2);
+    hear(&b, S_CARRIER, 2); /* its start can look like a keyed tone */
+    CHECK(hear(&b, S_CARRIER, 15) == 0 && b.now == HEAR_CARRIER);
+    busy_init(&b);
+    hear(&b, S_NOISE, 2);
+    CHECK(hear(&b, S_VOICE, 30) < 1.5);
+    CHECK(b.voice_frame > 0);
+    busy_init(&b); /* a closed squelch: pure silence */
+    short z[1200] = {0};
+    for (int i = 0; i < 80; i++) busy_feed(&b, z, 1200);
+    CHECK(b.now == HEAR_QUIET && busy_clear_seconds(&b) > 7.5);
+
+    config_t c;
+    test_cfg(&c, "vox");
+    CHECK(busy_wait_on(&c) && busy_clear_needed(&c) == 8);
+    cfg_set_bool(&c, "busy.wait", 0);
+    cfg_set_int(&c, "busy.clear_seconds", 1);
+    CHECK(!busy_wait_on(&c) && busy_clear_needed(&c) == BUSY_CLEAR_MIN);
+    cfg_set_int(&c, "busy.clear_seconds", 900);
+    CHECK(busy_clear_needed(&c) == BUSY_CLEAR_MAX);
+    cfg_free(&c);
+}
+
 static void test_connect_urls(void)
 {
     current = "connect urls";
@@ -627,9 +737,14 @@ static void test_connect_urls(void)
 
     strv a;
     sv_init(&a);
-    pat_connect_argv("telnet", 1, &a);
+    pat_connect_argv("telnet", 1, 0, &a);
     CHECK(a.n >= 3 && sv_has(&a, "--send-only") && !strcmp(a.v[a.n - 2], "connect") &&
           !strcmp(a.v[a.n - 1], "telnet"));
+    CHECK(!sv_has(&a, "--ignore-busy"));
+    sv_free(&a);
+    sv_init(&a);
+    pat_connect_argv("ardop:///K1ABC-10", 0, 1, &a);
+    CHECK(sv_has(&a, "--ignore-busy") && !strcmp(a.v[a.n - 2], "connect")); /* a global option: before the command */
     sv_free(&a);
 
     CHECK(pat_account_prompt("blah\nAnswer [c(ontinue), a(bort)]: "));
@@ -1181,6 +1296,39 @@ static void test_rig(void)
     cfg_set_bool(&c, "rig.data_mode", 1);
     svc_stop(SVC_RIG, msg, sizeof msg);
 
+    /* Picking a station tunes the radio: rigctld starts by itself, no modem
+     * runs, and nothing is keyed. */
+    char rlog[ZL_PATH];
+    path_join(rlog, sizeof rlog, sandbox, "rig-commands");
+    setenv("FAKE_RIG_LOG", rlog, 1);
+    setenv("FAKE_RIG_PTT", "0", 1);
+    long long was = -1;
+    CHECK(rig_tune(&c, "7103.5", 1, &was, out, sizeof out) == 0);
+    CHECK_STR(out, "7103.500 kHz");
+    CHECK(was == 14074000);
+    CHECK(svc_pid(SVC_RIG) != 0);
+    for (int i = 0; i < SVC_AUDIO_COUNT; i++) CHECK(svc_pid(i) == 0);
+    CHECK(rig_report(&c, out, sizeof out) == 0);
+    CONTAINS(out, "VFO 7.103500 MHz");
+    CHECK(rig_tune(&c, "7103.5", 1, &was, out, sizeof out) == 0 && was == 0); /* there already */
+    char *sent = read_file(rlog, NULL);
+    CONTAINS(sent, "F 7103500");
+    CHECK(sent && !strstr(sent, "T ")); /* never a PTT command */
+    free(sent);
+    svc_stop(SVC_RIG, msg, sizeof msg);
+    setenv("FAKE_RIG_PTT", "1", 1); /* on the air: hands off the VFO */
+    CHECK(rig_tune(&c, "10145", 1, &was, out, sizeof out) == -1 && was == 0);
+    CONTAINS(out, "transmitting");
+    sent = read_file(rlog, NULL);
+    CHECK(sent && !strstr(sent, "F 10145000"));
+    free(sent);
+    svc_stop(SVC_RIG, msg, sizeof msg);
+    unsetenv("FAKE_RIG_PTT");
+    unsetenv("FAKE_RIG_LOG");
+    cfg_set_bool(&c, "rig.enabled", 0);
+    CHECK(rig_tune(&c, "7103.5", 1, NULL, out, sizeof out) == 1 && svc_pid(SVC_RIG) == 0);
+    cfg_set_bool(&c, "rig.enabled", 1);
+
     /* A radio with no data mode and a 2.7 kHz widest filter. */
     setenv("FAKE_RIG_NO_PKT", "1", 1);
     cfg_set_str(&c, "rig.radio", "g90");
@@ -1289,6 +1437,7 @@ static int fake_rigctld(int argc, char **argv)
                             .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4)) return 1;
     alarm(30);
+    const char *cmdlog = getenv("FAKE_RIG_LOG"), *ptt = getenv("FAKE_RIG_PTT");
     long long freq = 14074000;
     char mode[16] = "USB";
     int pb = 2400;
@@ -1300,8 +1449,14 @@ static int fake_rigctld(int argc, char **argv)
         while (in && fgets(line, sizeof line, in)) {
             line[strcspn(line, "\r\n")] = 0;
             const char *cmd = line[0] == '+' ? line + 1 : line;
+            FILE *lf = cmdlog ? fopen(cmdlog, "a") : NULL;
+            if (lf) {
+                fprintf(lf, "%s\n", cmd);
+                fclose(lf);
+            }
             if (is_dead) snprintf(out, sizeof out, "RPRT -5\n");
             else if (!strcmp(cmd, "f")) snprintf(out, sizeof out, "get_freq:\nFrequency: %lld\nRPRT 0\n", freq);
+            else if (!strcmp(cmd, "t") && ptt) snprintf(out, sizeof out, "get_ptt:\nPTT: %s\nRPRT 0\n", ptt);
             else if (!strcmp(cmd, "m")) snprintf(out, sizeof out, "get_mode:\nMode: %s\nPassband: %d\nRPRT 0\n", mode, pb);
             else if (!strncmp(cmd, "F ", 2)) {
                 freq = atoll(cmd + 2);
@@ -1531,6 +1686,7 @@ int main(int argc, char **argv)
     test_pat_settings();
     test_connect_urls();
     test_connect_tries();
+    test_busy();
     test_mixer();
     test_profiles();
     test_desktop();

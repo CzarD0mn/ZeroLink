@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "demo.h"
@@ -13,6 +14,7 @@
 #include "fbdev.h"
 #include "fbterm.h"
 #include "installer.h"
+#include "listen.h"
 #include "paths.h"
 #include "pat.h"
 #include "report.h"
@@ -38,6 +40,7 @@ static void usage(FILE *f)
           "                     hamlib-latest (Hamlib 4.7.2+ with the QMX and X6200 models)\n"
           "  desktop [remove]   add (or remove) ZeroLink in your desktop's application menu\n"
           "                     (LXDE, GNOME, KDE...; ~/.local/share/applications)\n"
+          "  listen             show what is on the frequency (data, voice, nothing); never transmits\n"
           "  modem start|stop|status|cmd [ardop|mercury|ax25|rig]\n"
           "  report             save versions, device info, settings and logs to one file\n"
           "                     (~/zerolink-report-DATE.txt; passwords left out) to send for help\n"
@@ -91,6 +94,47 @@ static int cmd_modem(int argc, char **argv)
             return 2;
         }
     }
+    return rc;
+}
+
+static volatile sig_atomic_t g_stop;
+static void on_int(int sig)
+{
+    (void)sig;
+    g_stop = 1;
+}
+
+/* What the busy check hears, until Ctrl-C. Receives only, and leaves the
+ * radio and the modems alone. */
+static int cmd_listen(void)
+{
+    static listen_t l;
+    char msg[256];
+    if (listen_open(&l, &ZL.cfg, msg, sizeof msg) < 0) {
+        fprintf(stderr, "zerolink: %s\n", msg);
+        return 1;
+    }
+    signal(SIGINT, on_int);
+    signal(SIGTERM, on_int);
+    puts("Listening (Ctrl-C stops). Nothing is transmitted.");
+    int was = -1, rc = 0;
+    while (!g_stop) {
+        usleep(100000);
+        if (listen_poll(&l, msg, sizeof msg) < 0) {
+            fprintf(stderr, "zerolink: %s\n", msg);
+            rc = 1;
+            break;
+        }
+        if (l.b.frames < BUSY_WIN || (int)l.b.now == was) continue;
+        was = (int)l.b.now;
+        char d[96], when[16];
+        time_t t = time(NULL);
+        strftime(when, sizeof when, "%H:%M:%S", localtime(&t));
+        busy_describe(&l.b, d, sizeof d);
+        printf("%s  %-5s %s\n", when, l.b.now == HEAR_DATA ? "BUSY" : "ok", d);
+        fflush(stdout);
+    }
+    listen_close(&l);
     return rc;
 }
 
@@ -226,6 +270,8 @@ int main(int argc, char **argv)
             fprintf(stderr, "zerolink: cannot write %s\n", out);
         else
             printf("Saved %s\nIt holds your callsign and settings (no passwords). Send it to whoever is helping.\n", out);
+    } else if (cmd && !strcmp(cmd, "listen")) {
+        rc = cmd_listen();
     } else if (cmd && !strcmp(cmd, "modem")) {
         rc = cmd_modem(argc - i - 1, argv + i + 1);
     } else if (cmd && !strcmp(cmd, "sync")) {

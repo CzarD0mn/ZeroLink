@@ -239,10 +239,11 @@ int url_freq(const char *url, char *out, size_t n)
     return 0;
 }
 
-void pat_connect_argv(const char *url, int send_only, strv *out)
+void pat_connect_argv(const char *url, int send_only, int ignore_busy, strv *out)
 {
     sv_push(out, pat_binary() ? pat_binary() : "pat");
     if (send_only) sv_push(out, "--send-only");
+    if (ignore_busy) sv_push(out, "--ignore-busy");
     sv_push(out, "connect");
     sv_push(out, url);
 }

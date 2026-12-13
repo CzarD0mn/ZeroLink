@@ -31,6 +31,8 @@ void direwolf_conf_path(char *out, size_t n);
 void write_generated_configs(const config_t *c);
 
 void svc_logfile(int svc, char *out, size_t n);
+/* Add a line to a service's log. */
+void svc_log(int svc, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 int svc_installed(int svc);
 int svc_pid(int svc); /* 0 if not running */
 int svc_ready(const config_t *c, int svc);
@@ -61,6 +63,13 @@ int rig_baud(const config_t *c); /* 0 = Hamlib's default */
  * 1 = not wanted (rig control off, or the setting is off), 0 = done,
  * -1 = failed; what happened goes in out. */
 int rig_prepare_data_mode(const config_t *c, char *out, size_t n);
+/* Tune the radio to khz (dial frequency; "" = leave it) and, for HF, put it
+ * in its data mode. Starts rigctld if needed; needs no modem and never keys
+ * the radio. Refuses while the radio is transmitting. 0 with the frequency
+ * ("7103.500 kHz") in out, 1 = rig control is off, -1 = failed, the reason
+ * in out. *was_hz (may be NULL) gets the old frequency if it was changed,
+ * else 0. */
+int rig_tune(config_t *c, const char *khz, int hf, long long *was_hz, char *out, size_t n);
 /* Start rigctld if needed and describe what the radio says: VFO, mode. */
 int rig_report(config_t *c, char *out, size_t n);
 

@@ -4,6 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "listen.h"
 #include "paths.h"
 #include "pat.h"
 #include "proc.h"
@@ -93,6 +94,30 @@ static void v_tries(screen_t *s, char *b, size_t n)
 
 static void e_tries(screen_t *s) { (void)s; edit_connect_tries(); }
 
+/* A station was picked: tune to it now, so the operator can hear the
+ * channel. Only Connect transmits. */
+static void tune_to(const connect_t *c)
+{
+    if (!*c->freq) return;
+    if (!cfg_bool(&ZL.cfg, "rig.enabled")) {
+        ui_notify("No rig control: tune to %s kHz", c->freq);
+        return;
+    }
+    ui_notify("Tuning to %s kHz...", c->freq);
+    ui_redraw();
+    char msg[256];
+    int rc = rig_tune(&ZL.cfg, c->freq, c->transport == TR_ARDOP || c->transport == TR_MERCURY, NULL, msg, sizeof msg);
+    ui_notify("%s", "");
+    zl_refresh();
+    if (rc == 0) {
+        ui_notify("Tuned to %s", msg);
+    } else {
+        char *t = xasprintf("%s is selected, but the radio was not tuned: %s", c->target, msg);
+        ui_message(t, "Rig control");
+        free(t);
+    }
+}
+
 static void e_find(screen_t *s)
 {
     connect_t *c = (connect_t *)s;
@@ -111,6 +136,7 @@ static void e_find(screen_t *s)
     ui_redraw();
     gateway_t *gws;
     char *raw;
+    int picked = 0;
     int n = pat_rmslist(c->transport, &ZL.cfg, band, &gws, &raw);
     ui_notify("%s", "");
     if (!n) {
@@ -128,12 +154,14 @@ static void e_find(screen_t *s)
         if (i >= 0) {
             scopy(c->target, sizeof c->target, gws[i].call);
             if (!url_freq(gws[i].url, c->freq, sizeof c->freq)) scopy(c->freq, sizeof c->freq, gws[i].dial);
+            picked = 1;
         }
         for (int k = 0; k < n; k++) free(labels[k]);
         free(labels);
     }
     free(gws);
     free(raw);
+    if (picked) tune_to(c);
 }
 
 static void e_favs(screen_t *s)
@@ -301,13 +329,31 @@ typedef struct {
     /* Mercury's connect time limit (connect.tries x MERCURY_TRY_SECONDS). */
     int limit_s, connected, scanned, timed_out;
     long long started_ms;
+    /* Listening before the call: nothing is sent until the channel is clear. */
+    listen_t l;
+    int listening, listened, stopped, busy_seen;
+    long long was_hz; /* tune the radio back here afterwards, 0 = no */
 } session_t;
+
+#define HINT_SESSION "x:abort i:input esc:back"
+#define HINT_LISTEN "x:stop o:call anyway esc:back"
+
+static int is_hf(const session_t *x) { return x->service == SVC_ARDOP || x->service == SVC_MERCURY; }
 
 static char *session_text(session_t *x)
 {
     sbuf b;
     sb_init(&b);
     for (int i = 0; i < x->pre.n; i++) sb_printf(&b, "%s\n", x->pre.v[i]);
+    if (x->listening) {
+        char d[96];
+        busy_describe(&x->l.b, d, sizeof d);
+        long clear = (long)busy_clear_seconds(&x->l.b);
+        sb_printf(&b, "Hearing: %s\n", d);
+        if (x->l.b.now == HEAR_DATA) sb_puts(&b, "BUSY: in use. Waiting; nothing is sent.\n");
+        else sb_printf(&b, "Clear for %ld of %d s.\n", clear > x->l.need_s ? (long)x->l.need_s : clear, x->l.need_s);
+    }
+    if (x->stopped) sb_puts(&b, "-- stopped; nothing was sent --\n");
     if (x->have_proc) {
         for (int i = 0; i < x->proc.lines.n; i++) sb_printf(&b, "%s\n", x->proc.lines.v[i]);
         if (x->proc.partial.len) sb_printf(&b, "%s\n", x->proc.partial.s);
@@ -320,9 +366,89 @@ static char *session_text(session_t *x)
     return sb_steal(&b);
 }
 
+static void session_call(session_t *x);
+
+static void session_stop_listening(session_t *x)
+{
+    if (x->listening) listen_close(&x->l);
+    x->listening = 0;
+    x->s.hint = HINT_SESSION;
+    x->s.tick_ms = 500;
+}
+
+static void session_retune(session_t *x)
+{
+    listen_restore(&ZL.cfg, x->was_hz);
+    x->was_hz = 0;
+}
+
+/* Can't listen: sending blind is the operator's decision. */
+static void session_cant_listen(session_t *x, const char *why)
+{
+    session_stop_listening(x);
+    sv_pushf(&x->pre, "Can't listen first: %s.", why);
+    char *q = xasprintf("ZeroLink can't hear whether the frequency is in use: %s. Call anyway?", why);
+    int yes = ui_confirm(q, "Busy check");
+    free(q);
+    if (yes) {
+        session_call(x);
+    } else {
+        x->stopped = 1;
+        session_retune(x);
+    }
+}
+
+/* Listen first (Settings -> Busy check), then call. Every way out of here
+ * that isn't a clear channel or the operator's say-so sends nothing. */
 static void session_start(session_t *x)
 {
     x->started = 1;
+    if (x->service < 0 || !busy_wait_on(&ZL.cfg) || !svc_installed(x->service)) {
+        session_call(x);
+        return;
+    }
+    char msg[256], khz[32];
+    url_freq(x->url, khz, sizeof khz);
+    if (listen_prepare(&ZL.cfg, is_hf(x), khz, &x->was_hz, msg, sizeof msg) < 0) {
+        zl_refresh();
+        session_cant_listen(x, msg);
+        return;
+    }
+    zl_refresh();
+    sv_pushf(&x->pre, "Listening on %s before calling...", msg);
+    if (listen_open(&x->l, &ZL.cfg, msg, sizeof msg) < 0) {
+        session_cant_listen(x, msg);
+        return;
+    }
+    x->listening = 1;
+    x->s.hint = HINT_LISTEN;
+    x->s.tick_ms = 250;
+}
+
+static void session_listen_tick(session_t *x)
+{
+    char msg[200];
+    int rc = listen_poll(&x->l, msg, sizeof msg);
+    if (rc < 0) {
+        session_cant_listen(x, msg);
+        return;
+    }
+    if (x->l.b.now == HEAR_DATA && !x->busy_seen) {
+        char d[96];
+        busy_describe(&x->l.b, d, sizeof d);
+        sv_pushf(&x->pre, "Heard a %s.", d);
+        x->busy_seen = 1;
+    }
+    if (rc == 0) return;
+    sv_pushf(&x->pre, "Clear: no data for %d s (listened %ld s).", x->l.need_s, (long)busy_seconds(&x->l.b));
+    session_stop_listening(x);
+    x->listened = 1;
+    ui_redraw();
+    session_call(x);
+}
+
+static void session_call(session_t *x)
+{
     if (x->service >= 0) {
         const svc_spec_t *sp = &SERVICES[x->service];
         if (!svc_installed(x->service)) {
@@ -350,7 +476,7 @@ static void session_start(session_t *x)
             zl_refresh();
         }
         /* HF: the radio in its data mode (USB-D, or USB at the widest filter). */
-        if (x->service == SVC_ARDOP || x->service == SVC_MERCURY) {
+        if (is_hf(x)) {
             char m[200];
             int rc = rig_prepare_data_mode(&ZL.cfg, m, sizeof m);
             if (rc == 0) sv_pushf(&x->pre, "Radio: %s", m);
@@ -360,7 +486,7 @@ static void session_start(session_t *x)
     sv_pushf(&x->pre, "$ pat connect %s", x->url);
     strv argv;
     sv_init(&argv);
-    pat_connect_argv(x->url, x->send_only, &argv);
+    pat_connect_argv(x->url, x->send_only, x->listened, &argv);
     char log[ZL_PATH];
     snprintf(log, sizeof log, "%s/pat-session.log", path_log_dir());
     for (int t = 0; t < TR_COUNT; t++)
@@ -381,10 +507,15 @@ static void session_start(session_t *x)
 static void session_tick(screen_t *s)
 {
     session_t *x = (session_t *)s;
+    if (x->listening) {
+        session_listen_tick(x);
+        return;
+    }
     if (!x->have_proc) return;
     proc_read(&x->proc);
     x->s.watch_fd = x->proc.out_fd;
     if (!proc_running(&x->proc)) {
+        session_retune(x);
         x->s.tick_ms = 0;
         return;
     }
@@ -437,6 +568,9 @@ static void session_right(screen_t *s, char *b, size_t n)
 {
     session_t *x = (session_t *)s;
     if (x->failed) scopy(b, n, "failed");
+    else if (x->stopped) scopy(b, n, "stopped");
+    else if (x->listening)
+        snprintf(b, n, "%s %lds", x->l.b.now == HEAR_DATA ? "BUSY" : "listening", (long)busy_seconds(&x->l.b));
     else if (!x->have_proc) scopy(b, n, "starting");
     else if (!proc_running(&x->proc)) scopy(b, n, x->timed_out ? "timed out" : "done");
     else if (x->limit_s && !x->connected && !x->timed_out) {
@@ -470,6 +604,23 @@ static int session_key(screen_t *s, int k)
     int running = x->have_proc && proc_running(&x->proc);
     int h, w;
     ui_main_size(&h, &w);
+    if (x->listening && k == 'x') {
+        session_stop_listening(x);
+        x->stopped = 1;
+        session_retune(x);
+        return 1;
+    }
+    if (x->listening && k == 'o') {
+        if (ui_confirm(x->l.b.now == HEAR_DATA ? "The frequency is in use: calling now would interfere. Call anyway?"
+                                               : "Call now without listening any longer?",
+                       "Busy check") && x->listening) {
+            session_stop_listening(x);
+            sv_push(&x->pre, "Called without waiting, on your say-so.");
+            x->listened = 1;
+            session_call(x);
+        }
+        return 1;
+    }
     if (k == 'x' && running) {
         /* Pat can sit out a modem's dial timeout after Ctrl-C; a second
          * x stops it hard. */
@@ -501,6 +652,8 @@ static int session_key(screen_t *s, int k)
             for (int i = 0; i < 30 && proc_running(&x->proc); i++) usleep(100000);
             proc_kill(&x->proc); /* no-op if it already exited */
         }
+        session_stop_listening(x);
+        session_retune(x);
         zl_refresh();
         ui_pop();
         return 1;
@@ -511,6 +664,7 @@ static int session_key(screen_t *s, int k)
 static void session_destroy(screen_t *s)
 {
     session_t *x = (session_t *)s;
+    session_stop_listening(x);
     if (x->have_proc) proc_free(&x->proc);
     sv_free(&x->pre);
     pager_free(&x->p);
@@ -522,7 +676,7 @@ static void session_destroy(screen_t *s)
 screen_t *session_new(const char *url, int service, int send_only)
 {
     session_t *x = xcalloc(1, sizeof *x);
-    screen_init(&x->s, "Session", "x:abort i:input esc:back");
+    screen_init(&x->s, "Session", HINT_SESSION);
     scopy(x->url, sizeof x->url, url);
     x->service = service;
     x->send_only = send_only;

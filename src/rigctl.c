@@ -159,6 +159,13 @@ int rig_set_mode(const char *mode, int passband)
 
 int rig_ptt_off(void) { return rig_cmd("T 0", NULL, 0); }
 
+int rig_ptt_get(void)
+{
+    char v[64] = "";
+    if (rig_cmd("t", v, sizeof v) || !*v) return -1;
+    return atoi(v) != 0; /* 2, 3 = keyed for mic or data */
+}
+
 int rig_probe(long long *hz)
 {
     long long f = rig_get_freq();

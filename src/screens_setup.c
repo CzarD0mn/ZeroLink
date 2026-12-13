@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "busy.h"
 #include "desktop.h"
 #include "devices.h"
 #include "installer.h"
@@ -334,6 +335,33 @@ void edit_connect_tries(void)
 
 static void v_tries(screen_t *s, char *b, size_t n) { (void)s; snprintf(b, n, "%d", connect_tries(&ZL.cfg)); }
 static void e_tries(screen_t *s) { (void)s; edit_connect_tries(); }
+
+static void v_busy(screen_t *s, char *b, size_t n)
+{
+    (void)s;
+    if (busy_wait_on(&ZL.cfg)) snprintf(b, n, "wait until %d s clear", busy_clear_needed(&ZL.cfg));
+    else scopy(b, n, "off");
+}
+
+static void e_busy(screen_t *s)
+{
+    (void)s;
+    static const int o[] = {6, 8, 10, 15, 20, 30, 60};
+    enum { N = sizeof o / sizeof *o };
+    char *labels[N + 1];
+    int cur = busy_wait_on(&ZL.cfg) ? 0 : N, now = busy_clear_needed(&ZL.cfg);
+    for (int i = 0; i < N; i++) {
+        labels[i] = xasprintf("Wait until clear for %d s%s", o[i], o[i] == 8 ? "  (default)" : "");
+        if (cur != N && o[i] <= now) cur = i;
+    }
+    labels[N] = xstrdup("Off: call without listening");
+    int c = ui_choose("Busy check", (const char *const *)labels, N + 1, cur);
+    for (int i = 0; i <= N; i++) free(labels[i]);
+    if (c < 0) return;
+    cfg_set_bool(&ZL.cfg, "busy.wait", c < N);
+    if (c < N) cfg_set_int(&ZL.cfg, "busy.clear_seconds", o[c]);
+    changed();
+}
 
 static int ptt_in(const char *a, const char *b, const char *c)
 {
@@ -936,6 +964,7 @@ static const field_t SETTINGS_FIELDS[] = {
     {"Mercury bw", v_merbw, e_merbw, NULL},
     {"AX.25 baud", v_ax25, e_ax25, NULL},
     {"Connect tries", v_tries, e_tries, NULL},
+    {"Busy check", v_busy, e_busy, NULL},
     {"Layout", v_layout, e_layout, NULL},
     {"LCD font", v_lcdfont, e_lcdfont, on_cardputer},
     {"Monitor font", v_monfont, e_monfont, on_cardputer},

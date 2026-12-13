@@ -33,8 +33,12 @@ helper scripts that install Pat and each modem on the device (see
   from saved favorites. ZeroLink starts the right modem, runs `pat connect`
   and shows the live transcript. If Pat asks a question, such as an
   unconfirmed Winlink account, ZeroLink shows it as a yes/no dialog.
+  Picking a gateway from the list tunes the radio to it at once (with rig
+  control on), so you can listen first; nothing transmits until **Connect**.
   **Tries** (default 10) sets how many times it calls a gateway before
   giving up (see [Connect tries](#connect-tries)).
+- Listens before calling and waits while other digital signals use the
+  frequency (see [Busy check](#busy-check-listening-before-calling)).
 - **Modems**: start, stop and view logs for ardopcf, Mercury, Dire Wolf and
   rigctld. Only one sound-card modem runs at a time. Modems run as
   background daemons, so they keep running if the UI is closed (unless
@@ -200,6 +204,32 @@ choose 1 to 30.
 | AX.25 | Dire Wolf's `RETRY` (AX.25 N2) |
 | Mercury | Mercury has no such setting, so ZeroLink stops a call that hasn't connected after tries × 30 s (the session's title bar counts down) |
 
+## Busy check: listening before calling
+
+Before every radio call (ARDOP, Mercury and AX.25 packet) ZeroLink tunes the
+radio, listens, and calls only after 8 seconds without a data signal. While
+the frequency is in use the session shows **BUSY** and nothing is sent.
+
+| Heard | What ZeroLink does |
+|-------|--------------------|
+| Digital modes (ARDOP, VARA, PACTOR, FT8, RTTY, PSK31, Olivia, packet...) and CW | waits until they have been gone for 8 s |
+| Voice | doesn't wait |
+| A steady carrier, static, noise | doesn't wait |
+
+- While it listens: **x** stops, **o** calls anyway (it asks first).
+- If it can't hear the radio (no sound card, no sound), it says so and asks;
+  it never calls unheard by itself.
+- **Settings -> Busy check** sets the clear time (6 to 60 s) or turns it off.
+  Off leaves only Pat's wait on ardopcf's own detector, which voice trips too.
+- `zerolink listen` prints what the check hears and never transmits: use it to
+  see how it behaves on your band. Stop the modems first.
+
+Limits: it listens before the call, not during it. Once the modem is calling or
+connected it does its own timing, and ZeroLink doesn't cut in. A data signal as
+wide as the radio's filter (VARA HF 2300, for example) looks like noise, so it
+is noticed when it starts, not if it was already sending and never pauses.
+Very weak signals can be missed, and now and then a long vowel is taken for
+data, which only makes the wait longer.
 
 ## Built for a small computer
 

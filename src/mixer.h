@@ -53,6 +53,8 @@ typedef struct {
     int clips;        /* samples at full scale since the last meter_take */
     long long bytes;
     char err[160];
+    void (*sink)(void *arg, const short *s, size_t n); /* gets the samples too, if set after meter_open */
+    void *sink_arg;
 } meter_t;
 int meter_open(meter_t *m, const char *dev); /* 0, or -1 with m->err */
 void meter_read(meter_t *m);                  /* drain what's there */

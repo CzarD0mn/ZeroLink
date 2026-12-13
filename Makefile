@@ -22,13 +22,13 @@ CFLAGS   += -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncatio
 # images can't install it. VTERM_STATIC=0 links the shared library instead.
 VTERM_STATIC ?= 1
 ifeq ($(VTERM_STATIC),1)
-LDLIBS   += $(shell $(PKG) --libs ncursesw libcjson zlib) -Wl,-Bstatic $(shell $(PKG) --libs vterm) -Wl,-Bdynamic
+LDLIBS   += $(shell $(PKG) --libs ncursesw libcjson zlib) -lm -Wl,-Bstatic $(shell $(PKG) --libs vterm) -Wl,-Bdynamic
 else
-LDLIBS   += $(shell $(PKG) --libs ncursesw libcjson vterm zlib)
+LDLIBS   += $(shell $(PKG) --libs ncursesw libcjson vterm zlib) -lm
 endif
 
 BUILD    := build
-CORE     := util paths config mailbox modems pat proc sysinfo installer demo fbdev kbd font fbterm devices radios rigctl report mixer desktop
+CORE     := util paths config mailbox modems pat proc sysinfo installer demo fbdev kbd font fbterm devices radios rigctl report mixer desktop busy listen
 UI       := ui app screens_mail screens_radio screens_setup screens_audio
 CORE_OBJ := $(CORE:%=$(BUILD)/%.o)
 UI_OBJ   := $(UI:%=$(BUILD)/%.o)

@@ -28,6 +28,7 @@ int rig_set_freq(long long hz);
 int rig_get_mode(char *mode, size_t msz, int *passband);
 int rig_set_mode(const char *mode, int passband);
 int rig_ptt_off(void);
+int rig_ptt_get(void); /* 1 = transmitting, 0 = not, -1 = the radio can't say */
 
 /* Put the radio in its data mode: `want` (PKTUSB or USB) at `passband` Hz
  * (0 = 3000), read it back, and fall back to USB at the widest passband

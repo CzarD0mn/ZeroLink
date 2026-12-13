@@ -315,6 +315,7 @@ void meter_read(meter_t *m)
         ssize_t r = read(m->fd, buf, sizeof buf);
         if (r > 0) {
             meter_feed(m, buf, (size_t)r / 2);
+            if (m->sink) m->sink(m->sink_arg, buf, (size_t)r / 2);
             m->bytes += r;
             continue;
         }
