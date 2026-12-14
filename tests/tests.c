@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../src/about.h"
 #include "../src/busy.h"
 #include "../src/config.h"
 #include "../src/demo.h"
@@ -1560,6 +1561,28 @@ static void test_sysinfo(void)
     free(text);
 }
 
+static void test_about(void)
+{
+    current = "about";
+    CHECK_STR(about_channel("test"), "test build");
+    CHECK_STR(about_channel("rc"), "release candidate");
+    CHECK_STR(about_channel("release"), "release");
+    CHECK_STR(about_channel(""), "built from source");
+    char v[64];
+    about_base_version("0.2.0~git20261213.0432.1fde222", v, sizeof v);
+    CHECK_STR(v, "0.2.0");
+    about_base_version("0.2.0~rc1", v, sizeof v);
+    CHECK_STR(v, "0.2.0");
+    about_base_version("0.2.0", v, sizeof v);
+    CHECK_STR(v, "0.2.0");
+    char *t = about_text();
+    CHECK(strstr(t, "github.com/CzarD0mn/ZeroLink\n") != NULL);
+    CHECK(strstr(t, "\n  commit ") != NULL);
+    CHECK(strstr(t, "\n  Hamlib ") != NULL);
+    CHECK(strstr(t, "\nDevice:\n  ") != NULL);
+    free(t);
+}
+
 static void test_report(void)
 {
     current = "report";
@@ -1705,6 +1728,7 @@ int main(int argc, char **argv)
     test_fbfile();
     test_service(self);
     test_rig();
+    test_about();
     test_report();
 
     char *rm[] = {"rm", "-rf", sandbox, NULL};

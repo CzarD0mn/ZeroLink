@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "about.h"
 #include "busy.h"
 #include "desktop.h"
 #include "devices.h"
@@ -941,6 +942,16 @@ static void e_adv(screen_t *s)
     ui_push(advanced_new());
 }
 
+static void v_about(screen_t *s, char *b, size_t n) { (void)s; about_short(b, n); }
+static void e_about(screen_t *s)
+{
+    (void)s;
+    ui_notify("Checking...");
+    ui_redraw();
+    ui_push(textview_new("About ZeroLink", about_text()));
+    ui_notify("%s", "");
+}
+
 static const field_t SETTINGS_FIELDS[] = {
     {"Callsign", v_call, e_call, NULL},
     {"Grid", v_grid, e_grid, NULL},
@@ -971,6 +982,7 @@ static const field_t SETTINGS_FIELDS[] = {
     {"Stop on exit", v_stop, e_stop, NULL},
     {"Menu entry", v_menu, e_menu, vis_menu},
     {"Advanced", v_adv, e_adv, NULL},
+    {"About", v_about, e_about, NULL},
 };
 #define NSETTINGS ((int)(sizeof SETTINGS_FIELDS / sizeof SETTINGS_FIELDS[0]))
 

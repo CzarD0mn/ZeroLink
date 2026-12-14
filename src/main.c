@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "about.h"
 #include "demo.h"
 #include "desktop.h"
 #include "fbdev.h"
@@ -33,6 +34,7 @@ static void usage(FILE *f)
           "  --demo             use a throwaway sandbox with sample mail\n"
           "  --fb[=/dev/fbN]    draw on the framebuffer (automatic from the CardputerZero launcher)\n"
           "  --tty              use this terminal even without one being detected\n"
+          "  about              version, build, project address, installed tools, device\n"
           "  doctor             installed tools, sound cards, ports, displays, problems\n"
           "  install [all|COMPONENT...]\n"
           "                     run the helper install scripts (uses sudo); components:\n"
@@ -234,6 +236,10 @@ int main(int argc, char **argv)
     int rc = 0;
     if (cmd && !strcmp(cmd, "version")) {
         puts("ZeroLink " ZL_VERSION);
+    } else if (cmd && !strcmp(cmd, "about")) {
+        char *t = about_text();
+        fputs(t, stdout);
+        free(t);
     } else if (cmd && !strcmp(cmd, "doctor")) {
         char *r = doctor_report(&ZL.cfg);
         fputs(r, stdout);

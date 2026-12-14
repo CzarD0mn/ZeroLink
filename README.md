@@ -401,11 +401,18 @@ table built in. It applies it only to the built-in keypad, so a USB keyboard
 plugged into the CardputerZero keeps the normal US layout. Over SSH or on
 the console the terminal does this translation itself.
 
+**Which version do I have?** **Settings -> About** (the last row) shows the
+version, whether it is a test build, release candidate or release, the build
+date and commit, this project's address, the installed tools and the device.
+`zerolink about` prints the same.
+
 ## Command line
 
 ```
 zerolink                    start the UI
 zerolink --demo             UI in a throwaway sandbox with sample mail
+zerolink about              version, build, project address, installed tools, device
+zerolink version            just the version
 zerolink doctor             versions, sound cards, serial ports, radio, displays, keyboards
 zerolink report             save a problem report (versions, device, settings, logs) to ~/
 zerolink install [...]      run the helper install scripts (uses sudo)
@@ -502,6 +509,7 @@ src/
   radios.c          QRP radio profiles: Hamlib models, CAT/audio hints, data mode
   rigctl.c          rigctld client: frequency, mode, data-mode fallback
   installer.c       maps components to helper scripts, keeps install logs
+  about.c           About screen and `zerolink about`: version, build, tools, device
   report.c          `zerolink report`: versions, device, settings and logs in one file
   mixer.c           sound-card levels (amixer) and the input peak meter (arecord)
   desktop.c         per-user desktop menu entry

@@ -4,6 +4,11 @@
 #            package:    make deb | make deb-rc [RC=n] | make deb-release   (see docs/PACKAGING.md)
 
 VERSION  := 0.2.0
+# Shown on the About screen. build-deb.sh passes its own; CHANNEL is test, rc
+# or release there, and empty for a build by hand.
+CHANNEL  ?=
+COMMIT   ?= $(shell git describe --always --dirty --abbrev=7 --exclude='*' 2>/dev/null)
+BUILT    ?= $(shell date -u '+%Y-%m-%d %H:%M UTC')
 PREFIX   ?= /usr/local
 # The CardputerZero launcher; its menu entry is installed only where it exists.
 APPLAUNCH ?= $(wildcard /usr/share/APPLaunch)
@@ -28,7 +33,7 @@ LDLIBS   += $(shell $(PKG) --libs ncursesw libcjson vterm zlib) -lm
 endif
 
 BUILD    := build
-CORE     := util paths config mailbox modems pat proc sysinfo installer demo fbdev kbd font fbterm devices radios rigctl report mixer desktop busy listen
+CORE     := util paths config mailbox modems pat proc sysinfo installer demo fbdev kbd font fbterm devices radios rigctl report mixer desktop busy listen about
 UI       := ui app screens_mail screens_radio screens_setup screens_audio
 CORE_OBJ := $(CORE:%=$(BUILD)/%.o)
 UI_OBJ   := $(UI:%=$(BUILD)/%.o)
@@ -39,6 +44,10 @@ all: $(BUILD)/zerolink
 
 $(BUILD)/%.o: src/%.c $(wildcard src/*.h) | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# Only about.c knows the commit, so only it is rebuilt after a new one.
+$(BUILD)/about.o: CFLAGS += -DZL_CHANNEL='"$(CHANNEL)"' -DZL_COMMIT='"$(COMMIT)"' -DZL_BUILT='"$(BUILT)"'
+$(BUILD)/about.o: $(wildcard .git/logs/HEAD)
 
 $(BUILD):
 	mkdir -p $@

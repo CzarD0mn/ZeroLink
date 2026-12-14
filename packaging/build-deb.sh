@@ -82,9 +82,10 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
 fi
 
 # 1. which version, and is the tree right for it
+now=$(date +%s)
 case "$channel" in
   test)
-    when=$(date -u +%Y%m%d.%H%M)
+    when=$(date -u -d "@$now" +%Y%m%d.%H%M)
     debver="${base}~git${when}.${commit}${dirty:+.dirty}"
     ;;
   rc|release)
@@ -106,7 +107,8 @@ say "Building $name ($channel) from ${commit}${dirty:+ with uncommitted changes}
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mk=(make VERSION="$debver" EXTRA_CFLAGS=-Werror)
+built=$(date -u -d "@$now" '+%Y-%m-%d %H:%M UTC')
+mk=(make VERSION="$debver" EXTRA_CFLAGS=-Werror CHANNEL="$channel" COMMIT="$commit${dirty:+-dirty}" BUILT="$built")
 
 # 2. build, warnings as errors
 say "[2/7] Compiling with -Werror"
@@ -181,6 +183,12 @@ x="$work/extract"
 dpkg-deb -x "$work/$name" "$x"
 got=$("$x/usr/bin/zerolink" version)
 [[ "$got" == "ZeroLink $debver" ]] || fail "packaged binary says '$got', expected 'ZeroLink $debver'"
+about=$("$x/usr/bin/zerolink" about) || fail "the packaged 'zerolink about' failed"
+for want in "  $debver" "  commit $commit${dirty:+-dirty}" "  built  $built"; do
+  grep -qxF -- "$want" <<<"$about" || { echo "$about"; fail "the About text has no line '$want'"; }
+done
+case "$channel" in test) want="test build" ;; rc) want="release candidate" ;; *) want="release" ;; esac
+[[ "${about%%$'\n'*}" == "ZeroLink $base, $want" ]] || { echo "$about"; fail "the About text does not say '$want'"; }
 for s in "$x"/usr/share/zerolink/scripts/*.sh "$x"/usr/share/zerolink/scripts/lib/*.sh; do
   bash -n "$s" || fail "bad shell syntax in the packaged $(basename "$s")"
 done
@@ -223,7 +231,7 @@ mv "$work/$name" "$out/$name"
   echo "warnings:  none (-Werror)"
   echo "shellcheck: ok"
   echo "valgrind:  $vg"
-  echo "smoke:     version, scripts, doctor, launcher entry"
+  echo "smoke:     version, about, scripts, doctor, launcher entry"
   echo "store:     $(tail -1 "$work/store.log")"
   echo "sha256:    $(cut -d' ' -f1 "$out/$name.sha256")"
 } >"$out/$name.build-info.txt"
